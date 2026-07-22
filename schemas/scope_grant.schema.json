@@ -24,7 +24,16 @@
       "properties": {
         "packet_id": { "type": "string" },
         "decision_id": { "type": "string" },
-        "akta_record_id": { "type": "string" }
+        "akta_record_id": { "type": "string" },
+        "session_id": { "type": "string" },
+        "contributing_decision_ids": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1
+        },
+        "quorum_policy_hash": { "type": "string", "pattern": "^sha256:" },
+        "resolution_hash": { "type": "string", "pattern": "^sha256:" },
+        "decision_signature_refs": { "type": "array" }
       }
     },
     "authorization": {
@@ -68,7 +77,13 @@
         },
         "identity_source": {
           "type": "string",
-          "enum": ["caller_json", "local_signed_key", "oidc_jwt"]
+          "enum": [
+            "caller_json",
+            "local_signed_key",
+            "oidc_jwt",
+            "saml_assertion",
+            "service_identity"
+          ]
         },
         "role_resolution_source": {
           "type": "string",
@@ -155,6 +170,42 @@
     "grant_hash": { "type": "string", "pattern": "^sha256:" }
   },
   "allOf": [
+    {
+      "if": {
+        "properties": {
+          "source": {
+            "properties": {
+              "session_id": { "type": "string", "minLength": 1 }
+            },
+            "required": ["session_id"]
+          }
+        },
+        "required": ["source"]
+      },
+      "then": {
+        "properties": {
+          "source": {
+            "required": [
+              "session_id",
+              "contributing_decision_ids",
+              "quorum_policy_hash",
+              "resolution_hash"
+            ]
+          },
+          "provenance": {
+            "required": [
+              "contributing_identity_assurance_levels",
+              "contributing_authority_checks",
+              "minimum_identity_assurance_level",
+              "minimum_signing_assurance_level",
+              "veto_roles_applied",
+              "quorum_policy_hash"
+            ]
+          }
+        },
+        "required": ["provenance"]
+      }
+    },
     {
       "if": {
         "properties": {

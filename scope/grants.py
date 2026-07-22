@@ -2,26 +2,24 @@
 
 from __future__ import annotations
 
-import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 import jsonschema
 
 from scope.config import require_signatures
+from scope.decision_verification import VerifiedDecision, require_verified_decision
 from scope.errors import GrantValidationError
 from scope.expiration import check_expiration
 from scope.hash import attach_hash
+from scope.ids import new_grant_id
 from scope.policy import PolicyStore
 from scope.scopes import allowed_tools_for_scope, blocked_tools_for_scope, validate_scope
+from scope.signing import Signer, attach_signature
 
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def _new_grant_id() -> str:
-    return f"SCOPE-GRANT-{uuid.uuid4().hex[:6].upper()}"
 
 
 class GrantEngine:
@@ -32,11 +30,22 @@ class GrantEngine:
     def issue(
         self,
         packet: dict[str, Any],
-        decision: dict[str, Any],
+        verified_decision: VerifiedDecision | Any,
         *,
         constraints: dict[str, Any] | None = None,
         contributing_signatures: list[dict[str, Any]] | None = None,
+        issuer_signer: Signer | None = None,
+        issuer_identity: str | None = None,
     ) -> dict[str, Any]:
+        """
+        Issue a grant from a cryptographically verified decision only.
+
+        ``verified_decision`` must be a ``VerifiedDecision``. Plain dicts that
+        merely contain ``decision_signature`` are rejected.
+        """
+        verified = require_verified_decision(verified_decision)
+        decision = verified.as_dict()
+
         decision_type = decision["decision"]["type"]
         if not self.policy.is_approval_decision(decision_type):
             raise GrantValidationError(
@@ -55,6 +64,7 @@ class GrantEngine:
         extra = constraints or {}
 
         from scope._version import __version__
+        from scope.trust_manifest import build_authorization_manifest, provenance_from_manifest
 
         auth: dict[str, Any] = {
             "approved_scope": approved_scope,
@@ -66,14 +76,29 @@ class GrantEngine:
         if max_resp:
             auth["max_responsibility_level"] = max_resp
 
+        envelope = decision.get("decision", {}).get("authorization_envelope")
+        if envelope:
+            auth["authorization_envelope"] = envelope
+
+        manifest = build_authorization_manifest(self.policy.policy_dir)
+        manifest_prov = provenance_from_manifest(manifest)
+
         grant: dict[str, Any] = {
-            "grant_id": _new_grant_id(),
+            "grant_id": new_grant_id(),
             "grant_version": __version__,
             "created_at": _utc_now(),
             "source": {
                 "packet_id": packet["packet_id"],
                 "decision_id": decision["decision_id"],
                 "akta_record_id": packet["source"]["akta_record_id"],
+                "decision_signature_refs": [
+                    {
+                        "decision_id": decision["decision_id"],
+                        "decision_signature": decision.get("decision_signature"),
+                        "reviewer_public_key_ref": decision.get("reviewer_public_key_ref"),
+                        "signed_payload_hash": decision.get("signed_payload_hash"),
+                    }
+                ],
             },
             "authorization": auth,
             "constraints": {
@@ -105,25 +130,51 @@ class GrantEngine:
                 "reviewer_role_policy_hash": self.policy.policy_hash,
                 "reviewer_key_registry_version": self.policy.reviewer_key_registry_version,
                 "reviewer_key_registry_hash": self.policy.reviewer_key_registry_hash,
-                "scope_trust_root_hash": self.policy.scope_trust_root_hash,
+                "scope_trust_root_hash": manifest_prov["scope_trust_root_hash"],
+                "signing_assurance_level": verified.computed_signing_assurance_level,
+                "verification_timestamp": verified.verification_timestamp,
+                **{k: v for k, v in manifest_prov.items() if v is not None},
+            },
+            "issuer": {
+                "issuer_identity": issuer_identity or "scope-authorization-service",
+                "issuer_key_id": None,
             },
         }
         if contributing_signatures:
             grant["contributing_signatures"] = contributing_signatures
+            grant["source"]["decision_signature_refs"] = [
+                {
+                    "decision_id": e.get("decision_id"),
+                    "decision_signature": e.get("decision_signature"),
+                    "reviewer_public_key_ref": e.get("reviewer_public_key_ref"),
+                    "signed_payload_hash": e.get("signed_payload_hash"),
+                }
+                for e in contributing_signatures
+            ]
         grant = attach_hash(grant, "grant_hash")
+
         if require_signatures() and not decision.get("decision_signature"):
             raise GrantValidationError(
                 "Production mode requires signed decision before grant issue"
             )
-        sig_fields = (
-            "grant_signature",
-            "reviewer_public_key_ref",
-            "signature_algorithm",
-            "signed_payload_hash",
-        )
-        for field in sig_fields:
-            if decision.get(field):
-                grant[field] = decision[field]
+
+        # Grants are signed by the SCOPE auth service / institutional issuer —
+        # never by copying reviewer signature fields from the decision.
+        if issuer_signer is not None:
+            grant = attach_signature(
+                grant,
+                issuer_signer,
+                hash_field="grant_hash",
+                signature_field="grant_signature",
+            )
+            grant["issuer"]["issuer_key_id"] = issuer_signer.public_key_ref()
+            grant = attach_hash(grant, "grant_hash")
+            # Re-sign after hash? attach_signature already sets signed_payload_hash
+            # from pre-hash; re-attach signature on final hash:
+            grant["signed_payload_hash"] = grant["grant_hash"]
+            grant["grant_signature"] = issuer_signer.sign(grant, "grant_hash")
+            grant["issuer"]["issuer_key_id"] = issuer_signer.public_key_ref()
+
         return grant
 
     def check(
@@ -156,6 +207,7 @@ class GrantEngine:
         from scope.session_provenance import validate_session_grant_provenance
 
         provenance = grant.get("provenance") or {}
-        validate_session_grant_provenance(provenance)
+        source = grant.get("source") or {}
+        validate_session_grant_provenance(provenance, source=source)
         if self.schema:
             jsonschema.validate(instance=grant, schema=self.schema)

@@ -42,7 +42,10 @@ def test_single_use_twice_blocked(tmp_path):
             "evidence_state": "E1_hypothesis",
         },
     }
-    packet = engine.create_packet({"record_id": "SU", **trigger}, {})
+    packet = engine.create_packet(
+        {"record_id": "SU", "scientific_action_type": "A5_protocol_modification"},
+        trigger,
+    )
     decision = engine.submit_decision(
         packet,
         {"reviewer_id": "po", "role": "protocol_owner"},
