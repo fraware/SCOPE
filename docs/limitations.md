@@ -1,5 +1,50 @@
 # Limitations
 
+## SCOPE 2.0 status
+
+See `docs/definition_of_done.md`, `docs/migration_2.0.md`, and `docs/release_manifest.json`.
+
+**Not production-complete / not safe to market as done without live infra:**
+
+- Live AWS S3 Object Lock certification (adapter + mocked confirmation tests exist)
+- Live verified remote ledger service with institutional keys
+- Live PostgreSQL RLS certification under multi-connection attack scenarios
+- Vendor-certified KMS/HSM SAL4 deployments (attestation registry + local verify are reference-grade)
+- Mandatory live AKTA/PF/PCS gates unless `SCOPE_REQUIRE_LIVE_CONTRACTS` is set with sibling repos
+- Independent third-party certification of pilot reconstruction
+
+**Shipped as reference-grade with in-repo acceptance tests:**
+
+- `S3ObjectLockWormSink` with Object Lock mode, retention, legal hold, fail-closed confirmation
+- `VerifiedRemoteSink` with Ed25519 ack signatures, Merkle inclusion, replay rejection
+- Authoritative remote fail-closed via `SCOPE_LEDGER_AUTHORITATIVE_REMOTE`
+- Postgres ledger RLS policies (`FORCE ROW LEVEL SECURITY` + `app.current_tenant`)
+- SQLite mandatory tenant binding (cross-tenant read/write denied)
+- KMS attestation registry (`scope/kms_attestation.py`) for SAL4 claims
+- Pilot reconstruction (`scripts/reconstruct_pilot_chain.py`)
+- Institutional CI profile gate in `scripts/ci.sh` / `.github/workflows/ci.yml`
+
+## WORM vs local append
+
+`LocalAppendSink` is append-only file storage. It is **not** WORM. Legacy `worm_*`
+fields on local append records are compatibility aliases only.
+
+True WORM claims require `S3ObjectLockWormSink` (or equivalent) against a bucket
+with Object Lock enabled, plus live confirmation that retention cannot be shortened.
+
+## Verified remote ledger
+
+Ack field presence is insufficient. Verification requires digest binding, Merkle
+inclusion when batching, remote signer key ID, signature, timestamp, and
+monotonic sequence. Forgery, tamper, and replay are rejected in unit tests.
+
+## KMS / SAL4
+
+SAL4 requires local signature verification **and** a verified attestation registry
+entry (certificate hash, attestation hash, non-revoked status, validity window).
+Without attestation, KMS caps at SAL3. Live vendor KMS endpoints remain
+operator-configured.
+
 ## Implemented in v0.8.1
 
 - Summary contract split: `completed` vs `session_required` schemas; consumers branch on `summary.status`
@@ -19,11 +64,11 @@
 
 ## Implemented in v0.7
 
-- Identity assurance levels (IAL0–IAL4) with provenance on decisions and grants
+- Identity assurance levels (IAL0ΓÇôIAL4) with provenance on decisions and grants
 - Two-stage institutional RBAC then SCOPE scope policy authority checks
 - Ledger delivery modes: best_effort, at_least_once (spool), fail_closed for high-risk events
 - Review queue workflow state machine with explicit forbidden transitions
-- Signing assurance levels (SAL0–SAL4) with minimum policy enforcement at grant issue
+- Signing assurance levels (SAL0ΓÇôSAL4) with minimum policy enforcement at grant issue
 - Frozen AKTA review output contract (`summary.json` schema, adapter version constant)
 - Policy bundle `scope-core-v0.7`
 

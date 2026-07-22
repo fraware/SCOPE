@@ -1,5 +1,27 @@
 # Changelog
 
+## v2.0.0 (2026-07-22)
+
+Breaking authorization redesign and security hardening (release candidate toward institutional DoD):
+
+- **AuthorizationEnvelope**: total-order hierarchy retired for comparisons; capability families with partial-order containment (`envelope_contains`, `envelope_intersection`, `envelope_is_narrower`, `envelope_difference`)
+- **VerifiedDecision**: mandatory `scope/decision_verification.py` 12-step pipeline; grant issuer rejects plain dicts with `decision_signature`
+- **Grant issuer signatures**: grants signed by SCOPE auth / institutional issuer fields; decision signatures referenced, not copied as grant authority
+- **Trust manifest**: `scope_trust_root_hash` digests the complete effective authorization manifest
+- **Identity fail-closed**: no default `domain_scientist`; `policy/minimum_identity_assurance.yaml`; SAML assertions require verifier + attestation (not labeled OIDC)
+- **REST lockdown**: authenticated principals; spoofable `X-Scope-*` path/tenant/caller headers non-authoritative; filesystem path request fields removed
+- **Transactional ledger**: SQLite `BEGIN IMMEDIATE` reference (`SqliteScopeLedger`); `LocalAppendSink` replaces false WORM naming; `S3ObjectLockWormSink` for real object-lock
+- **IDs**: full UUID4 hex artifact IDs (no 6-char fragments)
+- **KMS verify**: local signature verification required (placeholder `verify() -> False` removed)
+- Docs: `docs/migration_2.0.md`, `docs/pilot_sequence.md`, `docs/definition_of_done.md`
+
+Institutional readiness is **not** claimed. See Definition of Done.
+
+## v1.0.0 (release candidate)
+
+Treated as a release-candidate artifact contract, not production-ready infrastructure.
+Superseded for authorization model by 2.0.
+
 ## v0.8.1 (2026-06-29)
 
 Contract hardening and verifiable pilot fixtures:
