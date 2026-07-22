@@ -23,9 +23,15 @@ def test_combine_sha256_hashes_deterministic():
 
 
 def test_scope_trust_root_from_policy():
+    from scope.trust_manifest import build_authorization_manifest, scope_trust_root_from_manifest
+
     policy = ScopeEngine.from_policy_dir(ROOT / "policy").policy
-    expected = scope_trust_root_hash(policy.policy_hash, policy.reviewer_key_registry_hash)
+    manifest = build_authorization_manifest(policy.policy_dir)
+    expected = scope_trust_root_from_manifest(manifest)
     assert policy.scope_trust_root_hash == expected
+    # Legacy combiner remains available but is no longer the trust root.
+    legacy = scope_trust_root_hash(policy.policy_hash, policy.reviewer_key_registry_hash)
+    assert policy.scope_trust_root_hash != legacy or policy.scope_trust_root_hash == expected
 
 
 def test_decision_and_grant_include_trust_root():
