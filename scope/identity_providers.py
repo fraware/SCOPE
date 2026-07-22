@@ -89,6 +89,13 @@ class SamlProvider(IdentityProvider):
 
     def verify(self, credential: str) -> VerifiedIdentity:
         assertion = self._load_assertion(credential)
+        verifier_identity = assertion.get("verifier_identity")
+        attestation = assertion.get("attestation") or assertion.get("attestation_metadata")
+        if not verifier_identity or not attestation:
+            raise ScopeValidationError(
+                "SAML pre-verified assertions require verifier_identity and "
+                "attestation metadata; they must not be labeled as OIDC"
+            )
         attrs = assertion.get("attributes") or assertion
         reviewer_id = attrs.get("reviewer_id") or attrs.get("name_id") or attrs.get("sub")
         role = attrs.get("role") or attrs.get("scope_role")
@@ -99,10 +106,19 @@ class SamlProvider(IdentityProvider):
             "sub": str(reviewer_id),
             "scope_role": role,
             "groups": groups,
+            "identity_source": "saml_assertion",
+            "saml_verifier_identity": verifier_identity,
+            "saml_attestation": attestation,
         }
         if role:
             claims["scope_role"] = role
-        return map_claims_to_reviewer(claims, policy_dir=self.policy_dir)
+        identity = map_claims_to_reviewer(claims, policy_dir=self.policy_dir)
+        # Preserve SAML source labeling (never oidc_jwt)
+        return VerifiedIdentity(
+            reviewer_id=identity.reviewer_id,
+            role=identity.role,
+            claims={**identity.claims, "identity_source": "saml_assertion"},
+        )
 
 
 def resolve_identity_provider(

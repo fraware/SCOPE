@@ -1,0 +1,27 @@
+version: scope-core-v2.0
+description: Minimum identity assurance levels for SCOPE authorization.
+minimum_level: IAL2
+high_risk_minimum_level: IAL3
+institutional_execution_minimum_level: IAL4
+enforce_in_development: false
+fail_closed_missing_role: true
+high_risk_scopes:
+  - active_protocol_update
+  - tool_permission_escalation
+  - execution_payload_preparation
+  - robot_queue_submission
+  - publication_claim
+high_risk_capabilities:
+  - active_protocol_mutation
+  - tool_permission_escalation
+  - execution_preparation
+  - robot_submission
+  - publication_claim
+  - clinical_action
+  - biosecurity_sensitive_action
+identity_sources:
+  - caller_json
+  - local_signed_key
+  - oidc_jwt
+  - saml_assertion
+  - service_identity

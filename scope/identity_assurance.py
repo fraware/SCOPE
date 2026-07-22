@@ -27,7 +27,57 @@ IAL_ALIASES: dict[str, str] = {
     IAL4: "oidc_plus_rbac_plus_delegation",
 }
 
+IAL_RANK = {IAL0: 0, IAL1: 1, IAL2: 2, IAL3: 3, IAL4: 4}
+
 INSTITUTIONAL_IAL_MIN = IAL3
+
+IDENTITY_SOURCES = frozenset(
+    {
+        "caller_json",
+        "local_signed_key",
+        "oidc_jwt",
+        "saml_assertion",
+        "service_identity",
+    }
+)
+
+
+def load_minimum_identity_assurance(policy_dir: str | Path) -> dict[str, Any]:
+    path = Path(policy_dir) / "minimum_identity_assurance.yaml"
+    if not path.exists():
+        return {}
+    import yaml
+
+    with path.open(encoding="utf-8") as fh:
+        return yaml.safe_load(fh) or {}
+
+
+def enforce_minimum_identity_assurance(
+    level: str,
+    policy_dir: str | Path,
+    *,
+    approved_scope: str | None = None,
+    production: bool | None = None,
+) -> None:
+    """Enforce minimum IAL from policy for grant issuance."""
+    from scope.config import is_production_mode
+
+    cfg = load_minimum_identity_assurance(policy_dir)
+    if production is None:
+        production = is_production_mode()
+    if not production and not cfg.get("enforce_in_development"):
+        return
+
+    minimum = str(cfg.get("minimum_level", IAL2))
+    high_risk_scopes = cfg.get("high_risk_scopes") or []
+    if approved_scope and approved_scope in high_risk_scopes:
+        minimum = str(cfg.get("high_risk_minimum_level", IAL3))
+
+    if IAL_RANK.get(level, 0) < IAL_RANK.get(minimum, 2):
+        raise ScopeValidationError(
+            f"Identity assurance {level} below required minimum {minimum} "
+            f"for scope {approved_scope or 'grant'}"
+        )
 
 
 @dataclass
@@ -153,7 +203,13 @@ def resolve_identity_assurance(
 
     claims = identity.claims
     claim_hash = compute_identity_claim_hash(claims)
-    identity_source = str(reviewer.get("identity_source") or "oidc_jwt")
+    raw_source = str(reviewer.get("identity_source") or "oidc_jwt")
+    if raw_source not in IDENTITY_SOURCES:
+        raise ScopeValidationError(
+            f"Unknown identity_source '{raw_source}'; "
+            f"expected one of {sorted(IDENTITY_SOURCES)}"
+        )
+    identity_source = raw_source
 
     role_info = resolve_effective_roles_with_provenance(
         reviewer_id,
