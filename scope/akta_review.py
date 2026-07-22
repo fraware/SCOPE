@@ -259,7 +259,8 @@ def _run_session_complete(
     enforce_rbac: bool | None = None,
 ) -> dict[str, Any]:
     session = engine.create_review_session(packet)
-    if engine.ledger.path:
+    ledger_path = getattr(engine.ledger, "path", None)
+    if ledger_path:
         engine.open_review(packet["packet_id"], actor_id=votes[0]["reviewer"].get("reviewer_id"))
 
     decisions: list[dict[str, Any]] = []
@@ -388,7 +389,7 @@ def run_akta_review(
 
     _check_multi_role_requirement(engine, packet)
 
-    if engine.ledger.path:
+    if getattr(engine.ledger, "path", None):
         engine.open_review(packet["packet_id"], actor_id=reviewer_data.get("reviewer_id"))
 
     decision_input = build_approval_decision_input(

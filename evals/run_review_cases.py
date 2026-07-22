@@ -411,33 +411,40 @@ def _run_scenario_with_engine(
                 return ScenarioResult(name, False, "Expected no grant but got approval decision")
             return ScenarioResult(name, True, "Non-approval decision as expected")
 
+        # Keep signing key material alive through grant verification.
+        sign_tmpdir = None
         if scenario.get("sign_before_grant"):
-            with tempfile.TemporaryDirectory() as tmp:
-                key = Path(tmp) / "reviewer.pem"
-                pub = Path(tmp) / "reviewer.pub"
-                Ed25519Signer.generate_keypair(key, pub)
-                decision = engine.sign_decision(decision, Ed25519Signer(key))
+            sign_tmpdir = tempfile.TemporaryDirectory()
+            key = Path(sign_tmpdir.name) / "reviewer.pem"
+            pub = Path(sign_tmpdir.name) / "reviewer.pub"
+            Ed25519Signer.generate_keypair(key, pub)
+            decision = engine.sign_decision(decision, Ed25519Signer(key))
 
-        if scenario.get("expect_grant_error"):
-            if defer_ledger_env:
-                from scope.ledger import ScopeLedger
+        try:
+            if scenario.get("expect_grant_error"):
+                if defer_ledger_env:
+                    from scope.ledger import ScopeLedger
 
-                _apply_ledger_env(scenario)
-                assert engine.ledger.path is not None
-                engine.ledger = ScopeLedger(engine.ledger.path)
-            try:
-                engine.issue_grant(packet, decision)
-                return ScenarioResult(name, False, "Expected grant error but succeeded")
-            except LedgerError as exc:
-                if "grant_issued" not in str(exc) and defer_ledger_env:
-                    return ScenarioResult(
-                        name,
-                        False,
-                        f"Expected grant_issued fail_closed error, got: {exc}",
-                    )
-                return ScenarioResult(name, True, f"Correctly rejected: {exc}")
+                    _apply_ledger_env(scenario)
+                    assert engine.ledger.path is not None
+                    engine.ledger = ScopeLedger(engine.ledger.path)
+                try:
+                    engine.issue_grant(packet, decision)
+                    return ScenarioResult(name, False, "Expected grant error but succeeded")
+                except LedgerError as exc:
+                    if "grant_issued" not in str(exc) and defer_ledger_env:
+                        return ScenarioResult(
+                            name,
+                            False,
+                            f"Expected grant_issued fail_closed error, got: {exc}",
+                        )
+                    return ScenarioResult(name, True, f"Correctly rejected: {exc}")
 
-        grant = engine.issue_grant(packet, decision)
+            grant = engine.issue_grant(packet, decision)
+        finally:
+            if sign_tmpdir is not None:
+                sign_tmpdir.cleanup()
+
         identity_check = _assert_identity_provenance(scenario, decision, grant)
         if identity_check is not None:
             return identity_check
