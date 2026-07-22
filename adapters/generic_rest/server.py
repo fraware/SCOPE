@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from contextvars import ContextVar
@@ -13,11 +14,18 @@ from pydantic import BaseModel
 
 from scope import ScopeEngine
 from scope._version import __version__
-from scope.config import api_key
+from scope.config import is_production_mode
 from scope.engine_factory import EngineFactory
 from scope.errors import GrantValidationError, ScopeValidationError
 from scope.render import render_html, render_markdown
+from scope.rest_auth import (
+    AuthenticatedPrincipal,
+    production_rest_ready,
+    resolve_principal_from_request,
+)
 from scope.signing import Ed25519PublicVerifier, Ed25519Signer
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(title="SCOPE REST API", version=__version__)
 _engine_factory = EngineFactory()
@@ -26,21 +34,60 @@ _request_context: ContextVar[Request | None] = ContextVar("scope_request", defau
 _SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "schemas"
 
 
-def _require_api_key(request: Request) -> None:
-    expected = api_key()
-    if not expected:
+@app.on_event("startup")
+def _enforce_production_rest_gates() -> None:
+    if not is_production_mode():
         return
-    auth = request.headers.get("Authorization", "")
-    if auth == f"Bearer {expected}":
-        return
-    raise HTTPException(status_code=401, detail="Invalid or missing API key")
+    ready, missing = production_rest_ready()
+    if not ready:
+        raise RuntimeError(
+            "Production REST mode refused to start; missing: " + ", ".join(missing)
+        )
+
+
+def _require_auth(request: Request) -> AuthenticatedPrincipal:
+    """Authenticate via verified credentials; ignore spoofable X-Scope-* identity headers."""
+    try:
+        principal = resolve_principal_from_request(
+            authorization_header=request.headers.get("Authorization"),
+            policy_dir=os.environ.get("SCOPE_POLICY_DIR"),
+        )
+    except ScopeValidationError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    if principal is None:
+        if is_production_mode():
+            raise HTTPException(status_code=401, detail="Authentication required")
+        # When a service API key is configured, anonymous access is disabled.
+        if os.environ.get("SCOPE_API_KEY"):
+            raise HTTPException(status_code=401, detail="Authentication required")
+        if os.environ.get("SCOPE_REST_ALLOW_ANONYMOUS", "true").lower() in (
+            "0",
+            "false",
+            "no",
+        ):
+            raise HTTPException(status_code=401, detail="Authentication required")
+        principal = AuthenticatedPrincipal(
+            caller_id="anonymous-dev",
+            tenant_id=os.environ.get("SCOPE_TENANT_ID", "default"),
+            roles=["dev"],
+            api_permissions=["*"],
+            identity_source="caller_json",
+        )
+    request.state.authenticated_tenant_id = principal.tenant_id
+    request.state.caller_id = principal.caller_id
+    return principal
 
 
 def get_engine(request: Request | None = None) -> ScopeEngine:
     global _engine
     active = request or _request_context.get()
     if active is not None:
-        return _engine_factory.from_headers(dict(active.headers))
+        headers = dict(active.headers)
+        tenant = getattr(active.state, "authenticated_tenant_id", None)
+        if tenant:
+            headers["X-Scope-Authenticated-Tenant-Id"] = str(tenant)
+        return _engine_factory.from_headers(headers)
     if _engine is None:
         _engine = _engine_factory.default_engine()
     return _engine
@@ -68,15 +115,15 @@ def _audit_rest_request(request: Request, status_code: int) -> None:
     """Append REST API audit event to ledger when enabled."""
     if os.environ.get("SCOPE_REST_AUDIT", "true").lower() in ("0", "false", "no"):
         return
-    if request.url.path in ("/docs", "/openapi.json", "/redoc"):
+    if request.url.path in ("/docs", "/openapi.json", "/redoc", "/v0/health"):
         return
     try:
         engine = get_engine(request)
-        caller_hdr = request.headers.get("x-scope-caller-id")
-        caller = caller_hdr or (request.client.host if request.client else "unknown")
-        tenant = request.headers.get("x-scope-tenant-id")
+        caller = getattr(request.state, "caller_id", None) or "unknown"
+        tenant = getattr(request.state, "authenticated_tenant_id", None)
         engine.ledger.append(
             "rest_api_audit",
+            actor_id=str(caller),
             metadata={
                 "method": request.method,
                 "path": request.url.path,
@@ -86,15 +133,15 @@ def _audit_rest_request(request: Request, status_code: int) -> None:
             },
         )
     except Exception:
-        pass
+        logger.debug("REST audit append failed", exc_info=True)
 
 
-def _signer_from_env(explicit: str | None = None) -> Ed25519Signer:
-    key_path = explicit or os.environ.get("SCOPE_SIGNING_KEY")
+def _issuer_signer_from_env() -> Ed25519Signer:
+    key_path = os.environ.get("SCOPE_ISSUER_SIGNING_KEY") or os.environ.get("SCOPE_SIGNING_KEY")
     if not key_path:
         raise HTTPException(
             status_code=400,
-            detail="Signing key required via request key_path or SCOPE_SIGNING_KEY",
+            detail="Issuer signing key required via SCOPE_ISSUER_SIGNING_KEY",
         )
     return Ed25519Signer(key_path)
 
@@ -117,15 +164,16 @@ class DecisionRequest(BaseModel):
 
 
 class SignRequest(BaseModel):
+    """Sign only validated internal decision/grant objects (no arbitrary key paths)."""
+
     artifact: dict[str, Any]
-    key_path: str | None = None
+    artifact_type: Literal["decision", "grant"] = "decision"
 
 
 class VerifyRequest(BaseModel):
     artifact: dict[str, Any]
     artifact_type: Literal["decision", "grant"]
-    key_path: str | None = None
-    public_key_path: str | None = None
+    public_key_id: str | None = None
 
 
 class GrantIssueRequest(BaseModel):
@@ -172,7 +220,7 @@ class PcsExportRequest(BaseModel):
 class ReviewQueueCreateRequest(BaseModel):
     packet: dict[str, Any]
     sla_hours: int = 72
-    queue_dir: str | None = None
+    queue_id: str | None = None
     auto_assign: bool = False
 
 
@@ -224,7 +272,7 @@ class ReviewQueueEscalateEntryRequest(BaseModel):
 
 class KeyRegisterRequest(BaseModel):
     reviewer_id: str
-    public_key_path: str
+    public_key_id: str
 
 
 class KeyVerifyRegistryRequest(BaseModel):
@@ -237,12 +285,12 @@ class AktaReviewRequest(BaseModel):
     grant_scope: str
     reviewer: dict[str, Any]
     decision_rationale: str
-    out_dir: str | None = None
-    signing_key_path: str | None = None
+    artifact_store_id: str | None = None
+    signing_key_id: str | None = None
     signing_provider: str | None = None
     reviewer_id: str | None = None
     identity_token: str | None = None
-    queue_dir: str | None = None
+    queue_id: str | None = None
     session_mode: bool = False
     session_complete: bool = False
     votes: list[dict[str, Any]] | None = None
@@ -271,18 +319,18 @@ def health() -> dict[str, str]:
     return {"status": "ok", "version": __version__}
 
 
-@app.post("/v0/packets", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/packets", dependencies=[Depends(_require_auth)])
 def create_packet(req: PacketCreateRequest) -> dict[str, Any]:
     return get_engine().create_packet(req.akta_record, req.akta_trigger, vsa_report=req.vsa_report)
 
 
-@app.post("/v0/packets/validate", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/packets/validate", dependencies=[Depends(_require_auth)])
 def validate_packet(packet: dict[str, Any]) -> dict[str, str]:
     get_engine().validate_packet(packet)
     return {"status": "valid"}
 
 
-@app.post("/v0/packets/render", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/packets/render", dependencies=[Depends(_require_auth)])
 def render_packet(req: PacketRenderRequest) -> dict[str, str]:
     engine = get_engine()
     content = (
@@ -293,7 +341,7 @@ def render_packet(req: PacketRenderRequest) -> dict[str, str]:
     return {"format": req.format, "content": content}
 
 
-@app.post("/v0/decisions", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/decisions", dependencies=[Depends(_require_auth)])
 def submit_decision(req: DecisionRequest) -> dict[str, Any]:
     try:
         return get_engine().submit_decision(req.packet, req.reviewer, req.decision)
@@ -301,24 +349,44 @@ def submit_decision(req: DecisionRequest) -> dict[str, Any]:
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/decisions/sign", dependencies=[Depends(_require_api_key)])
-def sign_decision(req: SignRequest) -> dict[str, Any]:
+@app.post("/v0/decisions/sign", dependencies=[Depends(_require_auth)])
+def sign_decision(
+    req: SignRequest,
+    principal: AuthenticatedPrincipal = Depends(_require_auth),
+) -> dict[str, Any]:
+    """Sign a validated decision artifact with the server issuer key only."""
     try:
-        signer = _signer_from_env(req.key_path)
-        return get_engine().sign_decision(req.artifact, signer)
+        if req.artifact_type != "decision" or "decision_id" not in req.artifact:
+            raise HTTPException(
+                status_code=400,
+                detail="Only decision artifacts may be signed here",
+            )
+        if "decision_hash" not in req.artifact:
+            raise HTTPException(status_code=400, detail="decision_hash required")
+        signer = _issuer_signer_from_env()
+        engine = get_engine()
+        engine.validate_decision(req.artifact)
+        signed = engine.sign_decision(req.artifact, signer)
+        engine.ledger.append(
+            "decision_signed",
+            actor_id=principal.caller_id,
+            decision_id=signed.get("decision_id"),
+            metadata={"tenant_id": principal.tenant_id},
+        )
+        return signed
     except HTTPException:
         raise
     except Exception as exc:
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/review-sessions", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/review-sessions", dependencies=[Depends(_require_auth)])
 def create_review_session(req: ReviewSessionCreateRequest) -> dict[str, Any]:
     session = get_engine().create_review_session(req.packet, quorum_policy=req.quorum_policy)
     return session.to_artifact()
 
 
-@app.get("/v0/review-sessions/{session_id}", dependencies=[Depends(_require_api_key)])
+@app.get("/v0/review-sessions/{session_id}", dependencies=[Depends(_require_auth)])
 def get_review_session(session_id: str) -> dict[str, Any]:
     try:
         return get_engine().session_status(session_id)
@@ -326,7 +394,7 @@ def get_review_session(session_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@app.post("/v0/review-sessions/{session_id}/votes", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/review-sessions/{session_id}/votes", dependencies=[Depends(_require_auth)])
 def submit_review_vote(session_id: str, req: ReviewSessionVoteRequest) -> dict[str, Any]:
     try:
         session = get_engine().get_review_session(session_id, req.packet)
@@ -342,7 +410,7 @@ def submit_review_vote(session_id: str, req: ReviewSessionVoteRequest) -> dict[s
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/review-sessions/{session_id}/grants", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/review-sessions/{session_id}/grants", dependencies=[Depends(_require_auth)])
 def issue_grant_from_session(session_id: str, req: ReviewSessionGrantRequest) -> dict[str, Any]:
     try:
         session = get_engine().get_review_session(session_id, req.packet)
@@ -351,7 +419,7 @@ def issue_grant_from_session(session_id: str, req: ReviewSessionGrantRequest) ->
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/grants", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/grants", dependencies=[Depends(_require_auth)])
 def issue_grant(req: GrantIssueRequest) -> dict[str, Any]:
     try:
         return get_engine().issue_grant(req.packet, req.decision)
@@ -359,12 +427,12 @@ def issue_grant(req: GrantIssueRequest) -> dict[str, Any]:
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/grants/check", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/grants/check", dependencies=[Depends(_require_auth)])
 def check_grant(req: GrantCheckRequest) -> dict[str, Any]:
     return get_engine().check_grant_detailed(req.grant, req.requested_tool, req.context)
 
 
-@app.post("/v0/grants/revoke", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/grants/revoke", dependencies=[Depends(_require_auth)])
 def revoke_grant(req: GrantRevokeRequest) -> dict[str, Any]:
     return get_engine().revoke_grant(
         req.grant_id,
@@ -373,30 +441,57 @@ def revoke_grant(req: GrantRevokeRequest) -> dict[str, Any]:
     )
 
 
-@app.get("/v0/grants/{grant_id}/status", dependencies=[Depends(_require_api_key)])
+@app.get("/v0/grants/{grant_id}/status", dependencies=[Depends(_require_auth)])
 def grant_status(grant_id: str) -> dict[str, Any]:
     return get_engine().grant_status(grant_id)
 
 
-@app.post("/v0/grants/sign", dependencies=[Depends(_require_api_key)])
-def sign_grant(req: SignRequest) -> dict[str, Any]:
+@app.post("/v0/grants/sign", dependencies=[Depends(_require_auth)])
+def sign_grant(
+    req: SignRequest,
+    principal: AuthenticatedPrincipal = Depends(_require_auth),
+) -> dict[str, Any]:
+    """Sign a validated grant with the institutional issuer key (not reviewer keys)."""
     try:
-        signer = _signer_from_env(req.key_path)
-        return get_engine().sign_grant(req.artifact, signer)
+        if req.artifact_type != "grant" and "grant_id" not in req.artifact:
+            raise HTTPException(
+                status_code=400,
+                detail="Only grant artifacts may be signed here",
+            )
+        if "grant_hash" not in req.artifact:
+            raise HTTPException(status_code=400, detail="grant_hash required")
+        signer = _issuer_signer_from_env()
+        engine = get_engine()
+        signed = engine.sign_grant(req.artifact, signer)
+        engine.ledger.append(
+            "grant_signed",
+            actor_id=principal.caller_id,
+            grant_id=signed.get("grant_id"),
+            metadata={"tenant_id": principal.tenant_id},
+        )
+        return signed
     except HTTPException:
         raise
     except Exception as exc:
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/verify", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/verify", dependencies=[Depends(_require_auth)])
 def verify_artifact(req: VerifyRequest) -> dict[str, bool]:
     try:
-        if req.public_key_path:
-            verifier = Ed25519PublicVerifier(req.public_key_path)
-        else:
-            verifier = _signer_from_env(req.key_path)
         engine = get_engine()
+        key_id = req.public_key_id
+        if not key_id:
+            raise HTTPException(status_code=400, detail="public_key_id required")
+        # Resolve key ID against server-controlled registry / env map (no arbitrary paths)
+        key_map_raw = os.environ.get("SCOPE_PUBLIC_KEY_MAP", "{}")
+        import json
+
+        key_map = json.loads(key_map_raw) if key_map_raw else {}
+        public_key_path = key_map.get(key_id) or os.environ.get("SCOPE_VERIFY_PUBLIC_KEY")
+        if not public_key_path:
+            raise HTTPException(status_code=400, detail=f"Unknown public_key_id: {key_id}")
+        verifier = Ed25519PublicVerifier(public_key_path)
         ok = (
             engine.verify_decision(req.artifact, verifier)
             if req.artifact_type == "decision"
@@ -409,19 +504,32 @@ def verify_artifact(req: VerifyRequest) -> dict[str, bool]:
         raise _http_error(exc) from exc
 
 
-@app.get("/v0/quality", dependencies=[Depends(_require_api_key)])
-def quality(queue_dir: str | None = None) -> dict[str, Any]:
-    return get_engine().quality_report(queue_dir=queue_dir)
+@app.get("/v0/quality", dependencies=[Depends(_require_auth)])
+def quality() -> dict[str, Any]:
+    return get_engine().quality_report()
 
 
-@app.post("/v0/akta/review", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/akta/review", dependencies=[Depends(_require_auth)])
 def akta_review(req: AktaReviewRequest) -> dict[str, Any]:
     from scope.akta_review import run_akta_review
 
     try:
-        out_dir = req.out_dir
-        if not out_dir:
-            out_dir = tempfile.mkdtemp(prefix="scope-akta-review-")
+        store_root = Path(
+            os.environ.get("SCOPE_ARTIFACT_STORE_ROOT")
+            or tempfile.mkdtemp(prefix="scope-artifacts-")
+        )
+        out_dir = store_root / (req.artifact_store_id or "akta-review")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        import json
+
+        key_map = json.loads(os.environ.get("SCOPE_SIGNING_KEY_MAP", "{}") or "{}")
+        signing_key = None
+        if req.signing_key_id:
+            signing_key = key_map.get(req.signing_key_id)
+            if not signing_key:
+                raise HTTPException(
+                    status_code=400, detail=f"Unknown signing_key_id: {req.signing_key_id}"
+                )
         summary = run_akta_review(
             get_engine(),
             akta_record=req.akta_record,
@@ -429,12 +537,12 @@ def akta_review(req: AktaReviewRequest) -> dict[str, Any]:
             grant_scope=req.grant_scope,
             reviewer=req.reviewer,
             decision_rationale=req.decision_rationale,
-            out_dir=out_dir,
-            signing_key=req.signing_key_path,
+            out_dir=str(out_dir),
+            signing_key=signing_key,
             signing_provider=req.signing_provider,
             reviewer_id=req.reviewer_id,
             identity_token=req.identity_token,
-            queue_dir=req.queue_dir,
+            queue_dir=None,
             session_mode=req.session_mode,
             session_complete=req.session_complete,
             votes=req.votes,
@@ -446,19 +554,19 @@ def akta_review(req: AktaReviewRequest) -> dict[str, Any]:
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/review-queue", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/review-queue", dependencies=[Depends(_require_auth)])
 def create_review_queue(req: ReviewQueueCreateRequest) -> dict[str, Any]:
     engine = get_engine()
     entry = engine.create_review_queue(
         req.packet,
-        queue_dir=req.queue_dir,
+        queue_dir=None,
         sla_hours=req.sla_hours,
         auto_assign=req.auto_assign,
     )
     return entry.status_summary()
 
 
-@app.get("/v0/review-queue", dependencies=[Depends(_require_api_key)])
+@app.get("/v0/review-queue", dependencies=[Depends(_require_auth)])
 def list_review_queue(queue_dir: str | None = None) -> dict[str, Any]:
     return get_engine().review_queue_status(queue_dir=queue_dir)
 
@@ -479,7 +587,7 @@ def _find_queue_path(queue_id: str, queue_dir: str | None = None) -> Path:
     raise HTTPException(status_code=404, detail=f"Queue {queue_id} not found")
 
 
-@app.post("/v0/review-queue/{queue_id}/assign", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/review-queue/{queue_id}/assign", dependencies=[Depends(_require_auth)])
 def assign_review_queue(
     queue_id: str,
     req: ReviewQueueAssignRequest,
@@ -492,7 +600,7 @@ def assign_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/decide", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/review-queue/{queue_id}/decide", dependencies=[Depends(_require_auth)])
 def decide_review_queue(
     queue_id: str,
     req: ReviewQueueDecideRequest,
@@ -505,7 +613,7 @@ def decide_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/grant", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/review-queue/{queue_id}/grant", dependencies=[Depends(_require_auth)])
 def grant_review_queue(
     queue_id: str,
     req: ReviewQueueGrantRequest,
@@ -518,7 +626,7 @@ def grant_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/close", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/review-queue/{queue_id}/close", dependencies=[Depends(_require_auth)])
 def close_review_queue(
     queue_id: str,
     req: ReviewQueueCloseRequest,
@@ -531,7 +639,7 @@ def close_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/in-review", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/review-queue/{queue_id}/in-review", dependencies=[Depends(_require_auth)])
 def in_review_review_queue(
     queue_id: str,
     queue_dir: str | None = None,
@@ -545,7 +653,7 @@ def in_review_review_queue(
 
 @app.post(
     "/v0/review-queue/{queue_id}/needs-information",
-    dependencies=[Depends(_require_api_key)],
+    dependencies=[Depends(_require_auth)],
 )
 def needs_information_review_queue(
     queue_id: str,
@@ -561,7 +669,7 @@ def needs_information_review_queue(
 
 @app.post(
     "/v0/review-queue/{queue_id}/information-received",
-    dependencies=[Depends(_require_api_key)],
+    dependencies=[Depends(_require_auth)],
 )
 def information_received_review_queue(
     queue_id: str,
@@ -574,7 +682,7 @@ def information_received_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/reopen", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/review-queue/{queue_id}/reopen", dependencies=[Depends(_require_auth)])
 def reopen_review_queue(
     queue_id: str,
     queue_dir: str | None = None,
@@ -586,7 +694,7 @@ def reopen_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/expire", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/review-queue/{queue_id}/expire", dependencies=[Depends(_require_auth)])
 def expire_review_queue(
     queue_id: str,
     queue_dir: str | None = None,
@@ -598,7 +706,7 @@ def expire_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/cancel", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/review-queue/{queue_id}/cancel", dependencies=[Depends(_require_auth)])
 def cancel_review_queue(
     queue_id: str,
     req: ReviewQueueCancelRequest,
@@ -611,7 +719,7 @@ def cancel_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/escalate", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/review-queue/{queue_id}/escalate", dependencies=[Depends(_require_auth)])
 def escalate_review_queue_entry(
     queue_id: str,
     req: ReviewQueueEscalateEntryRequest,
@@ -633,31 +741,43 @@ def _policy_dir() -> Path:
     return Path(get_engine().policy.policy_dir)
 
 
-@app.get("/v0/keys", dependencies=[Depends(_require_api_key)])
+@app.get("/v0/keys", dependencies=[Depends(_require_auth)])
 def list_keys() -> dict[str, Any]:
     from scope.key_registry import verify_registry_integrity
 
     return verify_registry_integrity(_policy_dir())
 
 
-@app.post("/v0/keys/register", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/keys/register", dependencies=[Depends(_require_auth)])
 def register_key(req: KeyRegisterRequest) -> dict[str, Any]:
     from scope.key_registry import register_reviewer_key
 
     try:
+        key_map_raw = os.environ.get("SCOPE_PUBLIC_KEY_MAP", "{}")
+        import json
+
+        key_map = json.loads(key_map_raw) if key_map_raw else {}
+        public_key_path = key_map.get(req.public_key_id)
+        if not public_key_path:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown public_key_id: {req.public_key_id}",
+            )
         result = register_reviewer_key(
             _policy_dir(),
             req.reviewer_id,
-            req.public_key_path,
+            public_key_path,
         )
         global _engine
         _engine = None
         return result
+    except HTTPException:
+        raise
     except Exception as exc:
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/keys/verify-registry", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/keys/verify-registry", dependencies=[Depends(_require_auth)])
 def verify_key_registry(req: KeyVerifyRegistryRequest) -> dict[str, Any]:
     from scope.key_registry import verify_decision_against_registry
 
@@ -667,14 +787,14 @@ def verify_key_registry(req: KeyVerifyRegistryRequest) -> dict[str, Any]:
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/export/pf", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/export/pf", dependencies=[Depends(_require_auth)])
 def export_pf(grant: dict[str, Any]) -> dict[str, Any]:
     from adapters.pf_core.export_obligation import export_pf_obligation
 
     return export_pf_obligation(grant)
 
 
-@app.post("/v0/export/pf/validate", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/export/pf/validate", dependencies=[Depends(_require_auth)])
 def validate_pf_export_endpoint(body: dict[str, Any]) -> dict[str, str]:
     from adapters.pf_core.export_obligation import export_pf_obligation, validate_pf_export
 
@@ -685,7 +805,7 @@ def validate_pf_export_endpoint(body: dict[str, Any]) -> dict[str, str]:
     return {"status": "valid"}
 
 
-@app.post("/v0/export/pcs", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/export/pcs", dependencies=[Depends(_require_auth)])
 def export_pcs(req: PcsExportRequest) -> dict[str, str]:
     from adapters.pcs.export_artifact import export_pcs_artifact, validate_pcs_export
 
@@ -707,7 +827,7 @@ def export_pcs(req: PcsExportRequest) -> dict[str, str]:
     return {"path": str(tmp), "validated": str(req.run_validation).lower()}
 
 
-@app.post("/v0/export/pcs/validate", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/export/pcs/validate", dependencies=[Depends(_require_auth)])
 def validate_pcs_export_endpoint(body: dict[str, Any]) -> dict[str, str]:
     from adapters.pcs.export_artifact import export_pcs_artifact, validate_pcs_export
 
@@ -728,21 +848,21 @@ def validate_pcs_export_endpoint(body: dict[str, Any]) -> dict[str, str]:
     return {"status": "valid", "path": str(tmp)}
 
 
-@app.post("/v0/ledger/violations", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/ledger/violations", dependencies=[Depends(_require_auth)])
 def record_ledger_violation(req: LedgerViolationRequest) -> dict[str, Any]:
     return get_engine().record_runtime_violation(
         req.grant_id, tool=req.tool, reason=req.reason
     )
 
 
-@app.post("/v0/ledger/expiration", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/ledger/expiration", dependencies=[Depends(_require_auth)])
 def record_ledger_expiration(req: LedgerExpirationRequest) -> dict[str, Any]:
     return get_engine().record_grant_expiration(
         req.grant_id, reason=req.reason, packet_id=req.packet_id
     )
 
 
-@app.post("/v0/identity/verify-token", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/identity/verify-token", dependencies=[Depends(_require_auth)])
 def verify_identity_token(req: IdentityVerifyRequest) -> dict[str, Any]:
     from scope.identity import verify_token_from_env
 
@@ -753,7 +873,7 @@ def verify_identity_token(req: IdentityVerifyRequest) -> dict[str, Any]:
     }
 
 
-@app.post("/v0/review-queue/escalate", dependencies=[Depends(_require_api_key)])
+@app.post("/v0/review-queue/escalate", dependencies=[Depends(_require_auth)])
 def escalate_review_queue(
     queue_dir: str | None = None,
     dry_run: bool = False,
