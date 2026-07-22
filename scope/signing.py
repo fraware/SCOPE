@@ -56,7 +56,13 @@ class Ed25519Signer(Signer):
 
     ALGORITHM = "ed25519"
 
-    def __init__(self, private_key_path: str | Path, public_key_ref: str | None = None) -> None:
+    def __init__(
+        self,
+        private_key_path: str | Path,
+        public_key_ref: str | None = None,
+        *,
+        public_key_path: str | Path | None = None,
+    ) -> None:
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -67,6 +73,8 @@ class Ed25519Signer(Signer):
             raise ScopeValidationError("Private key must be Ed25519")
         self._private_key = key
         self._public_key = key.public_key()
+        sibling_pub = Path(public_key_path) if public_key_path else path.with_suffix(".pub")
+        self._public_key_path = sibling_pub if sibling_pub.is_file() else None
         self._public_key_ref = public_key_ref or compute_hash(
             {
                 "public_key_pem": self._public_key.public_bytes(
@@ -75,6 +83,9 @@ class Ed25519Signer(Signer):
                 ).decode("ascii")
             }
         )
+
+    def public_key_path(self) -> str | None:
+        return str(self._public_key_path) if self._public_key_path else None
 
     @classmethod
     def generate_keypair(cls, private_path: str | Path, public_path: str | Path) -> str:
@@ -206,17 +217,34 @@ def attach_signature(
     key_registry: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Attach signature metadata to a decision or grant artifact."""
+    from scope.hash import attach_hash
+
     validate_reviewer_key_binding(
         artifact, signer, reviewer_id=reviewer_id, key_registry=key_registry
     )
     result = dict(artifact)
-    result["reviewer_public_key_ref"] = signer.public_key_ref()
-    if "reviewer" in result and isinstance(result["reviewer"], dict):
+    key_ref = signer.public_key_ref()
+    if result.get("reviewer_public_key_ref") != key_ref:
+        result["reviewer_public_key_ref"] = key_ref
+        if "reviewer" in result and isinstance(result["reviewer"], dict):
+            result["reviewer"] = dict(result["reviewer"])
+            result["reviewer"]["reviewer_public_key_ref"] = key_ref
+        # Key binding is part of the signed payload; refresh hash before signing.
+        result = attach_hash(result, hash_field)
+    elif "reviewer" in result and isinstance(result["reviewer"], dict):
         result["reviewer"] = dict(result["reviewer"])
-        result["reviewer"]["reviewer_public_key_ref"] = signer.public_key_ref()
+        result["reviewer"]["reviewer_public_key_ref"] = key_ref
+        if (artifact.get("reviewer") or {}).get("reviewer_public_key_ref") != key_ref:
+            result = attach_hash(result, hash_field)
+
     result["signature_algorithm"] = Ed25519Signer.ALGORITHM
-    result["signed_payload_hash"] = artifact[hash_field]
-    result[signature_field] = signer.sign(artifact, hash_field)
+    result["signed_payload_hash"] = result[hash_field]
+    result[signature_field] = signer.sign(result, hash_field)
+    pub_path = getattr(signer, "public_key_path", None)
+    if callable(pub_path):
+        resolved = pub_path()
+        if resolved:
+            result["reviewer_public_key_path"] = resolved
     return result
 
 
