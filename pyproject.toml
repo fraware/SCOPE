@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scope-protocol"
-version = "1.0.0"
+version = "2.0.0"
 description = "Scoped Scientific Authorization Protocol for AI-shaped science"
 readme = "README.md"
 license = { text = "MIT" }
@@ -38,6 +38,7 @@ Issues = "https://github.com/fraware/SCOPE/issues"
 dev = [
     "pytest>=8.0",
     "pytest-cov>=4.1",
+    "hypothesis>=6.100",
     "ruff>=0.4",
     "mypy>=1.10",
     "types-PyYAML>=6.0",
@@ -74,6 +75,7 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.per-file-ignores]
 "evals/run_review_cases.py" = ["E402"]
+"adapters/generic_rest/server.py" = ["B008"]
 
 [tool.mypy]
 python_version = "3.10"
