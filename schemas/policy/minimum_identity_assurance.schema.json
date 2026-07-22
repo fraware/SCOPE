@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scope.dev/schemas/policy/minimum_identity_assurance.schema.json",
+  "title": "SCOPE Minimum Identity Assurance",
+  "type": "object",
+  "required": ["version", "minimum_level"],
+  "properties": {
+    "version": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "minimum_level": {
+      "type": "string",
+      "pattern": "^IAL[0-4]$"
+    },
+    "high_risk_scopes": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "per_scope_minimum": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "pattern": "^IAL[0-4]$" }
+    }
+  },
+  "additionalProperties": true
+}

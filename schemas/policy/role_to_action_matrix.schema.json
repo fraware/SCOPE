@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scope.dev/schemas/policy/role_to_action_matrix.schema.json",
+  "title": "SCOPE Role-to-Action Matrix",
+  "type": "object",
+  "required": ["version", "matrix"],
+  "properties": {
+    "version": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "matrix": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "required_roles": { "type": "array", "items": { "type": "string" } },
+          "primary_roles": { "type": "array", "items": { "type": "string" } },
+          "allowed_roles": { "type": "array", "items": { "type": "string" } },
+          "require_all": { "type": "boolean" },
+          "require_any": { "type": "boolean" },
+          "require_session": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": false
+}

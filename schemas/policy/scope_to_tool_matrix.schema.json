@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scope.dev/schemas/policy/scope_to_tool_matrix.schema.json",
+  "title": "SCOPE Scope-to-Tool Matrix",
+  "type": "object",
+  "required": ["version", "scopes"],
+  "properties": {
+    "version": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "scopes": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": ["allowed_tools", "blocked_tools"],
+        "properties": {
+          "allowed_tools": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "blocked_tools": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "wildcard_explicit": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": false
+}

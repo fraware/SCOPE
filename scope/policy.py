@@ -9,7 +9,8 @@ from typing import Any, cast
 import yaml
 
 from scope.errors import PolicyError
-from scope.hash import canonical_json, scope_trust_root_hash
+from scope.hash import canonical_json
+from scope.trust_manifest import build_authorization_manifest, scope_trust_root_from_manifest
 
 
 class PolicyStore:
@@ -41,6 +42,10 @@ class PolicyStore:
         self._reviewer_key_registry = self._load_reviewer_key_registry()
         self.version = self._data["reviewer_roles.yaml"].get("version", "unknown")
         self.policy_hash = self._compute_policy_hash()
+        # Fail closed on semantic/schema invariants before service use.
+        from scope.policy_validation import validate_policy_bundle
+
+        validate_policy_bundle(self.policy_dir, fail_closed=True)
 
     def _load_domain_overlays(self) -> dict[str, Any]:
         overlays: dict[str, Any] = {}
@@ -149,7 +154,9 @@ class PolicyStore:
 
     @property
     def scope_trust_root_hash(self) -> str:
-        return scope_trust_root_hash(self.policy_hash, self.reviewer_key_registry_hash)
+        """Digest of the complete effective authorization manifest."""
+        manifest = build_authorization_manifest(self.policy_dir)
+        return scope_trust_root_from_manifest(manifest)
 
     def get_domain_overlay(self, overlay_id: str | None) -> dict[str, Any] | None:
         if not overlay_id:
