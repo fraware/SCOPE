@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
@@ -16,6 +15,7 @@ from adapters.akta.field_extraction import merge_akta_inputs
 from scope.config import review_route_promotion_enabled
 from scope.errors import SchemaValidationError
 from scope.hash import attach_hash
+from scope.ids import new_packet_id as _new_packet_id
 from scope.policy import PolicyStore
 from scope.schema_util import load_schema
 from scope.scopes import resolve_requested_scope_from_tool, validate_scope
@@ -25,10 +25,6 @@ logger = logging.getLogger(__name__)
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def _new_packet_id() -> str:
-    return f"SCOPE-PKT-{uuid.uuid4().hex[:6].upper()}"
 
 
 def _load_json(path_or_data: str | Path | dict[str, Any] | None) -> dict[str, Any]:

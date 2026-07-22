@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from scope.errors import LedgerError
 from scope.hash import attach_hash, verify_hash
+from scope.ids import new_event_id as _new_event_id
 from scope.ledger_sinks import (
     DeliveringSink,
     LedgerDeliveryError,
@@ -20,10 +20,6 @@ from scope.ledger_sinks import (
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def _new_event_id() -> str:
-    return f"SCOPE-EVT-{uuid.uuid4().hex[:8].upper()}"
 
 
 class ScopeLedger:

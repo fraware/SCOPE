@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -11,6 +10,7 @@ from typing import Any
 from scope._version import __version__
 from scope.errors import ScopeValidationError
 from scope.file_lock import FileLock, lock_path_for
+from scope.ids import new_queue_id as _new_queue_id
 from scope.review_workflow import (
     OPEN_STATUSES,
     TERMINAL_STATUSES,
@@ -20,6 +20,7 @@ from scope.review_workflow import (
 from scope.schema_util import validate_artifact
 
 DEFAULT_QUEUE_DIR = Path(".scope/queues")
+DEFAULT_SLA_HOURS = 72
 
 
 def resolve_queue_dir(
@@ -35,7 +36,6 @@ def resolve_queue_dir(
             raise ScopeValidationError("Invalid tenant_id for queue namespace")
         return base / safe
     return base
-DEFAULT_SLA_HOURS = 72
 
 
 def _utc_now() -> str:
@@ -44,10 +44,6 @@ def _utc_now() -> str:
 
 def _parse_ts(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
-
-
-def _new_queue_id() -> str:
-    return f"SCOPE-QUEUE-{uuid.uuid4().hex[:6].upper()}"
 
 
 class ReviewQueue:
