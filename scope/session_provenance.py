@@ -29,8 +29,35 @@ def is_session_grant_provenance(provenance: dict[str, Any]) -> bool:
     return isinstance(levels, list) and len(levels) > 0
 
 
-def validate_session_grant_provenance(provenance: dict[str, Any]) -> None:
-    """Runtime check: session grants must include full provenance block."""
+def validate_session_grant_provenance(
+    provenance: dict[str, Any],
+    *,
+    source: dict[str, Any] | None = None,
+) -> None:
+    """
+    Runtime check: session grants must include full provenance block.
+
+    When ``source.session_id`` is present, session provenance is conditionally required
+    (not inferred from a single accidental provenance field alone).
+    """
+    source = source or {}
+    session_id = source.get("session_id")
+    if session_id:
+        missing_source = [
+            field
+            for field in ("contributing_decision_ids", "quorum_policy_hash", "resolution_hash")
+            if field not in source
+        ]
+        if missing_source:
+            raise GrantValidationError(
+                "Grant source.session_id requires session provenance fields: "
+                + ", ".join(sorted(missing_source))
+            )
+        if not is_session_grant_provenance(provenance):
+            raise GrantValidationError(
+                "Grant with source.session_id requires complete session provenance block"
+            )
+
     if not is_session_grant_provenance(provenance):
         return
     missing = [field for field in SESSION_PROVENANCE_FIELDS if field not in provenance]
