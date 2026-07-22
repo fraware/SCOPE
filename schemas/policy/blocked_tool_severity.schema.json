@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scope.dev/schemas/policy/blocked_tool_severity.schema.json",
+  "title": "SCOPE Blocked Tool Severity",
+  "type": "object",
+  "required": ["version"],
+  "properties": {
+    "version": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "high_severity": { "type": "array", "items": { "type": "string" } },
+    "policy_blocked_label": { "type": "string" },
+    "all_tools_label": { "type": "string" }
+  },
+  "additionalProperties": true
+}

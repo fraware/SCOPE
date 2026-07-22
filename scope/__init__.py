@@ -1,8 +1,9 @@
-"""Scoped Scientific Authorization Protocol (SCOPE) v0.8.1."""
+"""Scoped Scientific Authorization Protocol (SCOPE) 2.0."""
 
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from scope.grants import GrantEngine
 from scope.ledger import ScopeLedger
 from scope.packets import PacketBuilder
 from scope.policy import PolicyStore
+from scope.postgres_ledger import PostgresScopeLedger, is_postgres_dsn
 from scope.quality import analyze_ledger, emit_quality_warning, is_weak_evidence
 from scope.review_assignment import resolve_review_assignment
 from scope.review_auto_assign import auto_assign as resolve_auto_assign
@@ -28,9 +30,30 @@ from scope.signing import (
     attach_signature,
     verify_artifact_signature,
 )
+from scope.sqlite_ledger import SqliteScopeLedger
 
 _PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 _DEFAULT_POLICY_DIR = _PACKAGE_ROOT / "policy"
+
+
+def _build_ledger(
+    ledger_path: str | Path | None,
+    *,
+    tenant_id: str | None = None,
+) -> ScopeLedger | SqliteScopeLedger | PostgresScopeLedger:
+    """Select JSONL, SQLite, or PostgreSQL ledger from path/env."""
+    backend = os.environ.get("SCOPE_LEDGER_BACKEND", "").lower()
+    db_url = os.environ.get("SCOPE_LEDGER_DATABASE_URL")
+    if backend in ("postgres", "postgresql") or is_postgres_dsn(db_url):
+        return PostgresScopeLedger(db_url, tenant_id=tenant_id or "default")
+    path = Path(ledger_path) if ledger_path else None
+    if backend in ("sqlite", "sql", "transactional") or (
+        path and path.suffix in (".db", ".sqlite", ".sqlite3")
+    ):
+        if path is None:
+            path = Path(os.environ.get("SCOPE_LEDGER_SQLITE_PATH", ".scope/ledger.sqlite"))
+        return SqliteScopeLedger(path, tenant_id=tenant_id or "default")
+    return ScopeLedger(ledger_path)
 
 
 class ScopeEngine:
@@ -42,9 +65,11 @@ class ScopeEngine:
         *,
         ledger_path: str | Path | None = None,
         session_store: SessionStore | None = None,
+        tenant_id: str | None = None,
     ) -> None:
         self.policy = policy
-        self.ledger = ScopeLedger(ledger_path)
+        self._tenant_id = tenant_id
+        self.ledger = _build_ledger(ledger_path, tenant_id=tenant_id)
         self._session_store = session_store or MemorySessionStore()
         self._packet_builder = PacketBuilder(
             policy, schema=load_schema("scope_packet.schema.json")
@@ -62,12 +87,14 @@ class ScopeEngine:
         *,
         ledger_path: str | Path | None = None,
         session_store: SessionStore | None = None,
+        tenant_id: str | None = None,
     ) -> ScopeEngine:
         path = Path(policy_dir) if policy_dir else _DEFAULT_POLICY_DIR
         return cls(
             PolicyStore.from_dir(path),
             ledger_path=ledger_path,
             session_store=session_store,
+            tenant_id=tenant_id,
         )
 
     @property
@@ -76,9 +103,13 @@ class ScopeEngine:
 
     def effective_queue_dir(self, queue_dir: str | Path | None = None) -> Path:
         """Resolve queue directory with optional tenant namespace."""
+        import os
+
         from scope.errors import ScopeValidationError
         from scope.review_queue import resolve_queue_dir
 
+        if queue_dir is None:
+            queue_dir = os.environ.get("SCOPE_QUEUE_DIR")
         if self.tenant_id and queue_dir:
             raw = Path(queue_dir)
             if raw.name and raw.name != self.tenant_id:
@@ -486,6 +517,10 @@ class ScopeEngine:
         ):
             if field in dec_prov:
                 provenance[field] = dec_prov[field]
+        provenance.setdefault("identity_assurance_level", "IAL0")
+        provenance.setdefault("identity_source", "caller_json")
+        provenance.setdefault("role_resolution_source", "caller_supplied")
+        provenance.setdefault("authority_checks", dec_prov.get("authority_checks") or {})
         provenance["signing_assurance_level"] = sal
         grant["provenance"] = provenance
         return attach_hash(grant, "grant_hash")
@@ -500,11 +535,17 @@ class ScopeEngine:
         from scope.session_provenance import aggregate_session_grant_provenance
 
         resolution = session.resolve()
+        from scope.hash import attach_hash, compute_hash
+
+        resolution["resolution_hash"] = compute_hash(resolution)
         first_id = resolution["contributing_decisions"][0]
         primary = next(d for d in decisions if d["decision_id"] == first_id)
         enforce_production_identity(primary)
         merged = dict(primary)
+        merged["decision"] = dict(primary.get("decision") or {})
         merged["decision"]["approved_scope"] = resolution["approved_scope"]
+        if resolution.get("authorization_envelope"):
+            merged["decision"]["authorization_envelope"] = resolution["authorization_envelope"]
         merged["session_resolution"] = resolution
         contributing_signatures = []
         contributing_decisions: list[dict[str, Any]] = []
@@ -525,9 +566,50 @@ class ScopeEngine:
                     if decision.get(field):
                         entry[field] = decision[field]
                 contributing_signatures.append(entry)
+
+        from scope.config import is_production_mode
+        from scope.decision_verification import VerifiedDecision, verify_decision_for_grant
+        from scope.errors import GrantValidationError
+        from scope.ids import utc_now_iso
+        from scope.signing_assurance import SAL0
+
+        if primary.get("decision_signature"):
+            verified_primary = verify_decision_for_grant(
+                primary,
+                packet,
+                self.policy,
+                provider_name=None,
+            )
+            # Merge resolved scope onto a verified base without re-running crypto on mutated hash.
+            verified = VerifiedDecision(
+                decision={
+                    **verified_primary.as_dict(),
+                    "decision": merged["decision"],
+                    "session_resolution": resolution,
+                },
+                verification_timestamp=verified_primary.verification_timestamp,
+                computed_signing_assurance_level=verified_primary.computed_signing_assurance_level,
+                public_key_ref=verified_primary.public_key_ref,
+                reviewer_id=verified_primary.reviewer_id,
+                steps_completed=verified_primary.steps_completed + ("session_scope_merge",),
+            )
+        elif is_production_mode():
+            raise GrantValidationError(
+                "Production mode requires cryptographically verified signed decisions"
+            )
+        else:
+            verified = VerifiedDecision(
+                decision=merged,
+                verification_timestamp=utc_now_iso(),
+                computed_signing_assurance_level=SAL0,
+                public_key_ref=str(primary.get("reviewer_public_key_ref") or ""),
+                reviewer_id=str((primary.get("reviewer") or {}).get("reviewer_id") or ""),
+                steps_completed=("dev_unsigned_acceptance",),
+            )
+
         grant = self._grant_engine.issue(
             packet,
-            merged,
+            verified,
             contributing_signatures=contributing_signatures,
         )
         enforce_production_identity(primary)
@@ -536,8 +618,12 @@ class ScopeEngine:
         provenance = dict(grant.get("provenance") or {})
         provenance.update(session_provenance)
         grant["provenance"] = provenance
-        from scope.hash import attach_hash
-
+        source = dict(grant.get("source") or {})
+        source["session_id"] = session.session_id
+        source["contributing_decision_ids"] = list(resolution["contributing_decisions"])
+        source["quorum_policy_hash"] = session_provenance["quorum_policy_hash"]
+        source["resolution_hash"] = resolution["resolution_hash"]
+        grant["source"] = source
         grant = attach_hash(grant, "grant_hash")
         self._grant_engine.validate(grant)
         akta_blocked = packet.get("akta_constraints", {}).get("blocked_tools", [])
@@ -556,6 +642,33 @@ class ScopeEngine:
         )
         return grant
 
+    def export_session_pack(
+        self,
+        session: ReviewSession,
+        packet: dict[str, Any],
+        decisions: list[dict[str, Any]],
+        *,
+        grant: dict[str, Any] | None = None,
+        out_dir: str | Path,
+    ) -> dict[str, Any]:
+        """Export completed multi-review session artifacts to ``out_dir``."""
+        from scope.session_export import export_session_pack
+
+        resolution = session.resolve()
+        from scope.hash import compute_hash
+
+        if "resolution_hash" not in resolution:
+            resolution["resolution_hash"] = compute_hash(resolution)
+        written = export_session_pack(
+            session,
+            packet=packet,
+            decisions=decisions,
+            resolution=resolution,
+            grant=grant,
+            out_dir=out_dir,
+        )
+        return {key: str(path) for key, path in written.items()}
+
     def issue_grant(
         self,
         packet: dict[str, Any],
@@ -563,15 +676,61 @@ class ScopeEngine:
         *,
         constraints: dict[str, Any] | None = None,
         signing_provider: str | None = None,
+        issuer_signer: Signer | None = None,
     ) -> dict[str, Any]:
-        approved_scope = decision.get("decision", {}).get("approved_scope")
-        grant = self._grant_engine.issue(packet, decision, constraints=constraints)
+        from scope.config import is_production_mode
+        from scope.decision_verification import (
+            VerifiedDecision,
+            verify_decision_for_grant,
+        )
+        from scope.errors import GrantValidationError
         from scope.identity_assurance import enforce_production_identity
+        from scope.ids import utc_now_iso
+        from scope.signing_assurance import SAL0
 
-        enforce_production_identity(decision)
+        if not decision.get("decision_signature"):
+            if is_production_mode():
+                raise GrantValidationError(
+                    "Production mode requires a cryptographically verified signed decision"
+                )
+            # Development-only path: explicit VerifiedDecision without crypto (SAL0).
+            enforce_production_identity(decision)
+            verified = VerifiedDecision(
+                decision=dict(decision),
+                verification_timestamp=utc_now_iso(),
+                computed_signing_assurance_level=SAL0,
+                public_key_ref=str(decision.get("reviewer_public_key_ref") or ""),
+                reviewer_id=str((decision.get("reviewer") or {}).get("reviewer_id") or ""),
+                steps_completed=("dev_unsigned_acceptance",),
+            )
+        else:
+            enforce_production_identity(decision)
+            verified = verify_decision_for_grant(
+                decision,
+                packet,
+                self.policy,
+                schema=load_schema("scope_decision.schema.json"),
+                provider_name=signing_provider,
+            )
+
+        approved_scope = decision.get("decision", {}).get("approved_scope")
+        grant = self._grant_engine.issue(
+            packet,
+            verified,
+            constraints=constraints,
+            issuer_signer=issuer_signer,
+        )
         grant = self._finalize_grant_provenance(
             grant, decision, signing_provider=signing_provider
         )
+        # Prefer computed SAL from verification over any stored decision field
+        provenance = dict(grant.get("provenance") or {})
+        provenance["signing_assurance_level"] = verified.computed_signing_assurance_level
+        provenance["verification_timestamp"] = verified.verification_timestamp
+        grant["provenance"] = provenance
+        from scope.hash import attach_hash
+
+        grant = attach_hash(grant, "grant_hash")
         self._grant_engine.validate(grant)
 
         akta_blocked = packet.get("akta_constraints", {}).get("blocked_tools", [])
@@ -686,14 +845,7 @@ class ScopeEngine:
         decision: dict[str, Any],
         signer: Signer,
     ) -> dict[str, Any]:
-        signed = attach_signature(
-            decision,
-            signer,
-            hash_field="decision_hash",
-            signature_field="decision_signature",
-            reviewer_id=(decision.get("reviewer") or {}).get("reviewer_id"),
-            key_registry=self.policy.reviewer_key_registry,
-        )
+        from scope.hash import attach_hash
         from scope.identity_assurance import (
             IAL0,
             IAL1,
@@ -701,7 +853,8 @@ class ScopeEngine:
             merge_identity_provenance,
         )
 
-        current_ial = (signed.get("provenance") or {}).get("identity_assurance_level", IAL0)
+        prepared = dict(decision)
+        current_ial = (prepared.get("provenance") or {}).get("identity_assurance_level", IAL0)
         if current_ial == IAL0:
             identity_context = IdentityAssuranceContext(
                 identity_assurance_level=IAL1,
@@ -709,8 +862,17 @@ class ScopeEngine:
                 identity_source="local_signed_key",
                 institutional_authority=False,
             )
-            signed = merge_identity_provenance(signed, identity_context)
-        return signed
+            prepared = merge_identity_provenance(prepared, identity_context)
+            prepared = attach_hash(prepared, "decision_hash")
+
+        return attach_signature(
+            prepared,
+            signer,
+            hash_field="decision_hash",
+            signature_field="decision_signature",
+            reviewer_id=(prepared.get("reviewer") or {}).get("reviewer_id"),
+            key_registry=self.policy.reviewer_key_registry,
+        )
 
     def sign_grant(
         self,
@@ -811,7 +973,7 @@ class ScopeEngine:
         auto_assign: bool = False,
     ) -> ReviewQueue:
         effective = self.effective_queue_dir(queue_dir)
-        persist = queue_dir is not None or self.tenant_id is not None
+        persist = True
         entry = ReviewQueue.create(
             packet,
             sla_hours=sla_hours,

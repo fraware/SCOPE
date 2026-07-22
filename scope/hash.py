@@ -13,8 +13,26 @@ HASH_FIELDS = frozenset(
         "grant_hash",
         "event_hash",
         "previous_event_hash",
+        "manifest_hash",
     }
 )
+
+# Signature envelope fields are attached after hashing and must not affect digests.
+SIGNATURE_FIELDS = frozenset(
+    {
+        "decision_signature",
+        "grant_signature",
+        "signature_algorithm",
+        "signed_payload_hash",
+        "manifest_signature",
+        "manifest_signature_algorithm",
+        "manifest_signature_key_id",
+        # Path hint for verifiers; identity binding uses reviewer_public_key_ref.
+        "reviewer_public_key_path",
+    }
+)
+
+NON_HASHED_FIELDS = HASH_FIELDS | SIGNATURE_FIELDS
 
 
 def canonical_json(data: Any) -> str:
@@ -23,12 +41,12 @@ def canonical_json(data: Any) -> str:
 
 
 def strip_hash_fields(data: dict[str, Any]) -> dict[str, Any]:
-    """Remove hash fields before computing artifact hash."""
-    return {k: v for k, v in data.items() if k not in HASH_FIELDS}
+    """Remove hash and signature envelope fields before computing artifact hash."""
+    return {k: v for k, v in data.items() if k not in NON_HASHED_FIELDS}
 
 
 def compute_hash(data: dict[str, Any], *, field_name: str | None = None) -> str:
-    """Compute sha256 hash for an artifact, excluding its own hash field."""
+    """Compute sha256 hash for an artifact, excluding hash/signature envelope fields."""
     payload = strip_hash_fields(data)
     if field_name and field_name in payload:
         del payload[field_name]
@@ -64,5 +82,5 @@ def combine_sha256_hashes(*hashes: str) -> str:
 
 
 def scope_trust_root_hash(policy_hash: str, registry_hash: str) -> str:
-    """Canonical combined trust root from policy and reviewer key registry hashes."""
+    """Legacy combiner of policy + registry hashes (superseded by trust manifest digest)."""
     return combine_sha256_hashes(policy_hash, registry_hash)

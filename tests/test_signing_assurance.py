@@ -36,8 +36,19 @@ def test_sal1_local_signature() -> None:
 
 def test_sal2_env_provider() -> None:
     artifact = {"decision_id": "D1", "decision_signature": "abc"}
+    # Without cryptographic verification, SAL must not be inflated from provider name alone.
     level = resolve_signing_assurance_level(artifact, provider_name="env_key")
-    assert level == SAL2
+    assert level == SAL0
+    from scope.signing_assurance import resolve_signing_assurance_level_verified
+
+    assert (
+        resolve_signing_assurance_level_verified(
+            artifact,
+            provider_name="env_key",
+            signature_verified=True,
+        )
+        == SAL2
+    )
 
 
 def test_minimum_signing_enforced_in_production(tmp_path: Path) -> None:

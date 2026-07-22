@@ -30,29 +30,33 @@ def load_minimum_signing_assurance(policy_dir: str | Path) -> dict[str, Any]:
         return yaml.safe_load(fh) or {}
 
 
-def resolve_signing_assurance_level(
+def resolve_signing_assurance_level_verified(
     artifact: dict[str, Any],
     *,
     provider_name: str | None = None,
     reviewer_id: str | None = None,
+    signature_verified: bool = False,
+    registry_bound: bool = False,
+    kms_attestation_verified: bool = False,
 ) -> str:
-    """Infer SAL from artifact signatures and signing provider metadata."""
-    signature_field = "decision_signature" if "decision_id" in artifact else "grant_signature"
-    hash_field = "decision_hash" if signature_field == "decision_signature" else "grant_hash"
+    """
+    Compute SAL only after cryptographic verification succeeds.
 
-    if not artifact.get(signature_field):
+    Never trust a stored ``signing_assurance_level`` field as evidence.
+    KMS/HSM (SAL4) requires local signature verification plus attestation.
+    """
+    signature_field = "decision_signature" if "decision_id" in artifact else "grant_signature"
+    if not artifact.get(signature_field) or not signature_verified:
         return SAL0
 
     normalized_provider = (provider_name or "").lower().replace("-", "_")
-    provenance = artifact.get("provenance") or {}
-    stored_level = provenance.get("signing_assurance_level")
-    if stored_level in SAL_RANK:
-        return str(stored_level)
+    if normalized_provider in ("hsm", "kms", "hsm_kms", "kms_sign"):
+        if kms_attestation_verified or registry_bound:
+            return SAL4
+        # Verified local reference KMS path without attestation is SAL3 ceiling
+        return SAL3
 
-    if normalized_provider in ("hsm", "kms", "hsm_kms"):
-        return SAL4
-
-    if normalized_provider in ("registry", "registry_key"):
+    if normalized_provider in ("registry", "registry_key") or registry_bound:
         rid = reviewer_id or (artifact.get("reviewer") or {}).get("reviewer_id")
         ref = artifact.get("reviewer_public_key_ref")
         if rid and ref:
@@ -63,25 +67,73 @@ def resolve_signing_assurance_level(
         emit_env_key_warning()
         return SAL2
 
-    if normalized_provider in ("local", "local_pem", "pem", ""):
-        if artifact.get(signature_field) and artifact.get("reviewer_public_key_ref"):
-            from scope.signing import Ed25519PublicVerifier
+    return SAL1
 
-            try:
-                verifier = Ed25519PublicVerifier(str(artifact["reviewer_public_key_ref"]))
-                if verify_artifact_signature(
+
+def resolve_signing_assurance_level(
+    artifact: dict[str, Any],
+    *,
+    provider_name: str | None = None,
+    reviewer_id: str | None = None,
+) -> str:
+    """
+    Infer SAL from artifact signatures and signing provider metadata.
+
+    Prefer ``resolve_signing_assurance_level_verified`` after cryptographic checks.
+    Stored provenance SAL is ignored as authoritative evidence.
+    """
+    signature_field = "decision_signature" if "decision_id" in artifact else "grant_signature"
+    hash_field = "decision_hash" if signature_field == "decision_signature" else "grant_hash"
+
+    if not artifact.get(signature_field):
+        return SAL0
+
+    normalized_provider = (provider_name or "").lower().replace("-", "_")
+    verified = False
+    attestation_ok = False
+    if artifact.get(signature_field) and artifact.get("reviewer_public_key_ref"):
+        from scope.signing import Ed25519PublicVerifier
+
+        try:
+            key_ref = str(artifact["reviewer_public_key_ref"])
+            key_path = Path(key_ref)
+            if key_path.suffix == ".pub" and key_path.exists():
+                verifier = Ed25519PublicVerifier(key_path, public_key_ref=key_ref)
+                verified = verify_artifact_signature(
                     artifact,
                     verifier,
                     hash_field=hash_field,
                     signature_field=signature_field,
-                ):
-                    return SAL1
-            except Exception:
-                return SAL0
-        return SAL1 if artifact.get(signature_field) else SAL0
+                )
+        except Exception:
+            verified = False
 
-    return SAL1 if artifact.get(signature_field) else SAL0
+    if normalized_provider in ("hsm", "kms", "hsm_kms", "kms_sign"):
+        try:
+            from scope.kms_attestation import verify_kms_attestation
 
+            key_id = str(
+                (artifact.get("provenance") or {}).get("signing_key_id")
+                or str(artifact.get("reviewer_public_key_ref") or "").removeprefix("kms:")
+            )
+            if key_id:
+                verify_kms_attestation(
+                    key_id=key_id,
+                    provider=normalized_provider,
+                    public_key_ref=str(artifact.get("reviewer_public_key_ref") or f"kms:{key_id}"),
+                )
+                attestation_ok = True
+        except Exception:
+            attestation_ok = False
+
+    return resolve_signing_assurance_level_verified(
+        artifact,
+        provider_name=provider_name,
+        reviewer_id=reviewer_id,
+        signature_verified=verified,
+        registry_bound=normalized_provider in ("registry", "registry_key"),
+        kms_attestation_verified=attestation_ok,
+    )
 
 def emit_env_key_warning() -> None:
     logger.warning(
@@ -150,10 +202,20 @@ class KmsHttpSigner(Signer):
 
     ALGORITHM = "kms_ed25519"
 
-    def __init__(self, *, endpoint: str, key_id: str) -> None:
+    def __init__(
+        self,
+        *,
+        endpoint: str,
+        key_id: str,
+        public_key_path: str | Path | None = None,
+    ) -> None:
         self.endpoint = endpoint.rstrip("/")
         self.key_id = key_id
         self._public_key_ref = f"kms:{self.key_id}"
+        import os
+
+        ref = public_key_path or os.environ.get("SCOPE_KMS_PUBLIC_KEY_PATH")
+        self.public_key_path = Path(ref) if ref else None
 
     def public_key_ref(self) -> str:
         return self._public_key_ref
@@ -196,4 +258,38 @@ class KmsHttpSigner(Signer):
         signature: str,
         public_key_ref: str,
     ) -> bool:
-        return False
+        """
+        Locally verify a KMS-produced signature using the published public key.
+
+        Requires ``SCOPE_KMS_PUBLIC_KEY_PATH`` (or ``public_key_path`` on the instance)
+        so SAL4 claims are backed by cryptographic verification, not trust-on-first-use.
+        """
+        import base64
+        import os
+
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+        if public_key_ref != self._public_key_ref and not str(public_key_ref).startswith("kms:"):
+            return False
+        if hash_field not in payload:
+            return False
+
+        pub_path = getattr(self, "public_key_path", None) or os.environ.get(
+            "SCOPE_KMS_PUBLIC_KEY_PATH"
+        )
+        if not pub_path:
+            raise ScopeValidationError(
+                "KMS verify requires SCOPE_KMS_PUBLIC_KEY_PATH for local signature verification"
+            )
+        pem = Path(pub_path).read_bytes()
+        key = serialization.load_pem_public_key(pem)
+        if not isinstance(key, Ed25519PublicKey):
+            raise ScopeValidationError("KMS public key must be Ed25519")
+        digest = payload[hash_field].removeprefix("sha256:")
+        try:
+            key.verify(base64.b64decode(signature), bytes.fromhex(digest))
+            return True
+        except (InvalidSignature, ValueError):
+            return False

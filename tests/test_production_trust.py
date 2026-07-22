@@ -33,5 +33,5 @@ def test_verified_remote_requires_ack() -> None:
         mock_resp.status = 200
         mock_resp.read.return_value = b"{}"
         mock_open.return_value.__enter__.return_value = mock_resp
-        with pytest.raises(urllib.error.URLError, match="merkle_root|batch_signature"):
+        with pytest.raises(urllib.error.URLError, match="missing required fields|verify key"):
             sink.append({"event_id": "E3", "event_type": "test"})

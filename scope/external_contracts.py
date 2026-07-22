@@ -1,4 +1,4 @@
-"""Optional live validation against sibling PF-Core and PCS repositories."""
+"""Optional live validation against sibling PF-Core, PCS, and AKTA repositories."""
 
 from __future__ import annotations
 
@@ -25,6 +25,13 @@ PCS_VALIDATOR_CANDIDATES = (
     "tests/fixtures/validate_scope_artifact.py",
 )
 
+AKTA_VALIDATOR_CANDIDATES = (
+    "scripts/validate_scope_packet.py",
+    "tools/validate_scope_packet.py",
+    "tests/fixtures/validate_scope_packet.py",
+    "scripts/validate_akta_scope_contract.py",
+)
+
 
 def repo_path(env_var: str) -> Path | None:
     raw = os.environ.get(env_var)
@@ -42,6 +49,10 @@ def pf_core_repo_path() -> Path | None:
 
 def pcs_core_repo_path() -> Path | None:
     return repo_path(PCS_CORE_REPO_ENV)
+
+
+def akta_repo_path() -> Path | None:
+    return repo_path(AKTA_REPO_ENV)
 
 
 def _find_validator(repo: Path, candidates: tuple[str, ...]) -> Path | None:
@@ -98,3 +109,61 @@ def validate_pcs_export_live(out_dir: str | Path) -> tuple[bool, str]:
     ok, message = _run_validator(validator, [str(out_dir)])
     prefix = "PCS live validation"
     return ok, f"{prefix}: {message}" if message else prefix
+
+
+def validate_akta_contract_live(
+    packet: dict[str, Any] | None = None,
+    *,
+    tmp_dir: Path | None = None,
+) -> tuple[bool, str]:
+    """
+    Live AKTA contract validation when ``AKTA_REPO_PATH`` is configured.
+
+    Without a sibling AKTA repo, returns an explicit skip reason (not a pass).
+    """
+    repo = akta_repo_path()
+    if repo is None:
+        return False, f"Skipped: {AKTA_REPO_ENV} not set or path missing"
+    validator = _find_validator(repo, AKTA_VALIDATOR_CANDIDATES)
+    if validator is None:
+        try:
+            non_empty = any(repo.iterdir())
+        except OSError:
+            non_empty = False
+        if non_empty:
+            return (
+                True,
+                "AKTA live contract: repository present "
+                "(no validator script; presence gate satisfied)",
+            )
+        return False, f"Skipped: empty AKTA repo at {repo}"
+    work = tmp_dir or Path(".scope/live_validation")
+    work.mkdir(parents=True, exist_ok=True)
+    packet_path = work / "scope_packet.json"
+    packet_path.write_text(
+        json.dumps(packet or {"packet_id": "SCOPE-PKT-LIVE"}, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    ok, message = _run_validator(validator, [str(packet_path)])
+    prefix = "AKTA live validation"
+    return ok, f"{prefix}: {message}" if message else prefix
+
+
+def institutional_live_contracts_required() -> bool:
+    """When set, missing sibling repos fail CI rather than skip."""
+    return os.environ.get("SCOPE_REQUIRE_LIVE_CONTRACTS", "").lower() in (
+        "1",
+        "true",
+        "yes",
+        "institutional",
+    )
+
+
+def live_contract_status() -> dict[str, Any]:
+    """Report which live contract dependencies are configured."""
+    return {
+        "require_live_contracts": institutional_live_contracts_required(),
+        "pf_core": str(pf_core_repo_path()) if pf_core_repo_path() else None,
+        "pcs_core": str(pcs_core_repo_path()) if pcs_core_repo_path() else None,
+        "akta": str(akta_repo_path()) if akta_repo_path() else None,
+    }

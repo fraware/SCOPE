@@ -1,6 +1,6 @@
 # Signing Assurance (SAL)
 
-SCOPE v0.7 records signing assurance levels on decision and grant provenance.
+SCOPE records signing assurance levels on decision and grant provenance.
 
 ## Levels
 
@@ -9,8 +9,8 @@ SCOPE v0.7 records signing assurance levels on decision and grant provenance.
 | SAL0 | Unsigned artifact |
 | SAL1 | Local PEM (`LocalPemProvider`) with valid Ed25519 signature |
 | SAL2 | `EnvKeyProvider` (environment key path) |
-| SAL3 | `RegistryKeyProvider` with reviewer_id binding |
-| SAL4 | External HSM/KMS (interface only; no in-repo implementation) |
+| SAL3 | `RegistryKeyProvider` with reviewer_id binding, or KMS without attestation |
+| SAL4 | KMS/HSM with local signature verify **and** verified attestation registry entry |
 
 ## Policy
 
@@ -21,18 +21,28 @@ SCOPE v0.7 records signing assurance levels on decision and grant provenance.
 
 Production mode enforces minimum SAL at grant issue.
 
+## SAL4 attestation (reference-grade)
+
+`scope/kms_attestation.py` verifies:
+
+- provider, key ID, algorithm
+- certificate hash and attestation hash integrity
+- status not revoked/compromised/disabled/rotated_out
+- optional not_before / not_after window
+
+Configure `SCOPE_KMS_ATTESTATION_REGISTRY` to a JSON registry. Configure
+`SCOPE_KMS_PUBLIC_KEY_PATH` for local signature verification of KMS-produced
+signatures (`KmsHttpSigner.verify`).
+
+Live vendor KMS/HSM certification remains outside this repository.
+
 ## Operational risk
 
-`EnvKeyProvider` emits CLI and log warnings about environment key path exposure. Prefer registry-bound (SAL3) or HSM/KMS (SAL4) for production.
-
-## SAL4 external boundary
-
-`scope.signing_assurance.HsmKmsSigningProvider` documents the institutional integration point. Configure vendor SDKs outside SCOPE; set `SCOPE_HSM_ENDPOINT` when wiring external signers.
-
-Schema provenance field: `signing_assurance_level`.
+`EnvKeyProvider` emits CLI and log warnings about environment key path exposure.
+Prefer registry-bound (SAL3) or attested KMS/HSM (SAL4) for production.
 
 ## Related documentation
 
 - [key_management.md](key_management.md) — signing providers and key registry
 - [trusted_boundary.md](trusted_boundary.md) — production mode enforcement
-- [akta_review_contract.md](akta_review_contract.md) — SAL recorded in `summary.json`
+- [release_manifest.json](release_manifest.json) — dependency pins

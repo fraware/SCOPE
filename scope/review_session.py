@@ -2,25 +2,18 @@
 
 from __future__ import annotations
 
-import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 from scope.errors import DecisionValidationError, GrantValidationError
+from scope.ids import new_session_id as _new_session_id
+from scope.ids import new_vote_id as _new_vote_id
 from scope.policy import PolicyStore
 from scope.schema_util import validate_artifact
 
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def _new_session_id() -> str:
-    return f"SCOPE-SESS-{uuid.uuid4().hex[:6].upper()}"
-
-
-def _new_vote_id() -> str:
-    return f"SCOPE-VOTE-{uuid.uuid4().hex[:6].upper()}"
 
 
 class ReviewSession:
@@ -78,17 +71,42 @@ class ReviewSession:
         return vote
 
     def _build_vote(self, decision: dict[str, Any]) -> dict[str, Any]:
+        """Build a vote retaining per-reviewer credential isolation metadata."""
+        reviewer = decision.get("reviewer") or {}
+        provenance = decision.get("provenance") or {}
         return {
             "vote_id": _new_vote_id(),
             "session_id": self.session_id,
             "decision_id": decision["decision_id"],
-            "reviewer_id": decision["reviewer"]["reviewer_id"],
-            "reviewer_role": decision["reviewer"]["role"],
+            "reviewer_id": reviewer["reviewer_id"],
+            "reviewer_role": reviewer["role"],
             "decision_type": decision["decision"]["type"],
             "approved_scope": decision["decision"].get("approved_scope"),
             "submitted_at": decision["decided_at"],
             "reviewer_public_key_ref": decision.get("reviewer_public_key_ref"),
+            "reviewer_public_key_path": decision.get("reviewer_public_key_path"),
             "decision_signature": decision.get("decision_signature"),
+            "identity_credential_ref": (
+                decision.get("identity_credential_ref")
+                or provenance.get("identity_credential_ref")
+                or reviewer.get("identity_credential_ref")
+            ),
+            "signing_provider": (
+                decision.get("signing_provider")
+                or provenance.get("signing_provider")
+                or reviewer.get("signing_provider")
+            ),
+            "signing_key_id": (
+                decision.get("signing_key_id")
+                or provenance.get("signing_key_id")
+                or decision.get("reviewer_public_key_ref")
+            ),
+            "identity_assurance_level": decision.get("identity_assurance_level")
+            or provenance.get("identity_assurance_level"),
+            "signing_assurance_level": decision.get("signing_assurance_level")
+            or provenance.get("signing_assurance_level"),
+            "authority_checks": decision.get("authority_checks")
+            or provenance.get("authority_checks"),
         }
 
     @classmethod
@@ -165,9 +183,6 @@ class ReviewSession:
         if self._safety_veto():
             raise GrantValidationError("Safety veto blocked grant issuance")
 
-        if self._has_conflict():
-            raise GrantValidationError("Conflicting approved scopes across reviewers")
-
         mode = self.quorum_policy.get("mode", "require_all")
         approval_votes = [
             v
@@ -205,12 +220,39 @@ class ReviewSession:
         if not scopes:
             raise GrantValidationError("Approving votes missing approved_scope")
 
-        narrowest = min(scopes, key=lambda s: self.policy.scope_hierarchy.index(s))
+        from scope.authorization_envelope import (
+            EnvelopeConflictError,
+            intersect_approving_envelopes,
+        )
+        from scope.scopes import envelope_for_scope, legacy_scope_for_envelope
+
+        envelopes = []
+        for scope_name in scopes:
+            envelopes.append(envelope_for_scope(str(scope_name), self.policy))
+        try:
+            resolved_env = intersect_approving_envelopes(envelopes)
+        except EnvelopeConflictError as exc:
+            raise GrantValidationError(
+                f"Incompatible approving envelopes: {exc.conflict}"
+            ) from exc
+
+        # Prefer an original vote scope label matching the resolved family/operation
+        matching = []
+        for scope_name in scopes:
+            env = envelope_for_scope(str(scope_name), self.policy)
+            if env.family == resolved_env.family and env.operation == resolved_env.operation:
+                matching.append(str(scope_name))
+        if matching:
+            narrowest = min(matching, key=lambda s: self.policy.scope_hierarchy.index(s))
+        else:
+            narrowest = legacy_scope_for_envelope(resolved_env) or scopes[0]
         decision_ids = [v["decision_id"] for v in approval_votes]
 
         return {
             "approved_scope": narrowest,
+            "authorization_envelope": resolved_env.to_dict(),
             "contributing_decisions": decision_ids,
             "contributing_roles": sorted({v["reviewer_role"] for v in approval_votes}),
             "quorum_mode": mode,
+            "resolution_hash": None,  # filled by caller after hashing
         }

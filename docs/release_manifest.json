@@ -1,0 +1,41 @@
+{
+  "scope_version": "2.0.0",
+  "release_profile": "reference",
+  "generated": "2026-07-22",
+  "python": ">=3.10",
+  "dependencies": {
+    "jsonschema": ">=4.21",
+    "PyYAML": ">=6.0",
+    "click": ">=8.1",
+    "cryptography": ">=42.0"
+  },
+  "optional_dependencies": {
+    "boto3": "required for S3ObjectLockWormSink live AWS",
+    "psycopg": "required for PostgresScopeLedger live PostgreSQL"
+  },
+  "sibling_repositories": {
+    "PF_CORE_REPO_PATH": {
+      "purpose": "Live PF obligation contract validation",
+      "contract": "pf-core-v0.5 / validate_scope_obligation.py",
+      "mandatory_when": "SCOPE_REQUIRE_LIVE_CONTRACTS=true"
+    },
+    "PCS_CORE_REPO_PATH": {
+      "purpose": "Live PCS artifact contract validation",
+      "contract": "pcs-v0.5 / validate_scope_artifact.py",
+      "mandatory_when": "SCOPE_REQUIRE_LIVE_CONTRACTS=true"
+    },
+    "AKTA_REPO_PATH": {
+      "purpose": "Live AKTA packet/contract validation",
+      "contract": "validate_scope_packet.py or repository presence gate",
+      "mandatory_when": "SCOPE_REQUIRE_LIVE_CONTRACTS=true"
+    }
+  },
+  "policy_bundle": "scope-core-v1.0 / scope-core-v2.0 (IAL)",
+  "integration_contracts": {
+    "akta_review": "scope-akta-review-v1.0"
+  },
+  "notes": [
+    "Reference release: do not claim WORM/remote/RLS/SAL4/institutional readiness without green acceptance tests and live infra.",
+    "Institutional profile must set SCOPE_REQUIRE_LIVE_CONTRACTS and provide sibling repo paths."
+  ]
+}

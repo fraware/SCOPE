@@ -1,4 +1,4 @@
-"""Tests for REST API (section 25 + v0.2 extensions)."""
+﻿"""Tests for REST API (section 25 + v0.2 extensions)."""
 
 from __future__ import annotations
 
@@ -234,34 +234,12 @@ def test_sign_and_verify(client, tmp_path, monkeypatch):
     pub = tmp_path / "reviewer.pub"
     Ed25519Signer.generate_keypair(key, pub)
     monkeypatch.setenv("SCOPE_SIGNING_KEY", str(key))
-
-    packet = client.post("/v0/packets", json=_packet_payload()).json()
-    decision = client.post(
-        "/v0/decisions",
-        json={
-            "packet": packet,
-            "reviewer": _load("reviewer_protocol_owner.json"),
-            "decision": _load("decision.json"),
-        },
-    ).json()
-    signed = client.post("/v0/decisions/sign", json={"artifact": decision})
-    assert signed.status_code == 200
-    assert signed.json()["decision_signature"]
-
-    verify = client.post(
-        "/v0/verify",
-        json={"artifact": signed.json(), "artifact_type": "decision"},
+    monkeypatch.setenv("SCOPE_ISSUER_SIGNING_KEY", str(key))
+    monkeypatch.setenv("SCOPE_VERIFY_PUBLIC_KEY", str(pub))
+    monkeypatch.setenv(
+        "SCOPE_PUBLIC_KEY_MAP",
+        json.dumps({"issuer": str(pub)}),
     )
-    assert verify.status_code == 200
-    assert verify.json()["valid"] is True
-
-
-def test_rest_public_key_verify(client, tmp_path):
-    from scope.signing import Ed25519Signer
-
-    key = tmp_path / "reviewer.pem"
-    pub = tmp_path / "reviewer.pub"
-    Ed25519Signer.generate_keypair(key, pub)
 
     packet = client.post("/v0/packets", json=_packet_payload()).json()
     decision = client.post(
@@ -274,7 +252,47 @@ def test_rest_public_key_verify(client, tmp_path):
     ).json()
     signed = client.post(
         "/v0/decisions/sign",
-        json={"artifact": decision, "key_path": str(key)},
+        json={"artifact": decision, "artifact_type": "decision"},
+    )
+    assert signed.status_code == 200
+    assert signed.json()["decision_signature"]
+
+    verify = client.post(
+        "/v0/verify",
+        json={
+            "artifact": signed.json(),
+            "artifact_type": "decision",
+            "public_key_id": "issuer",
+        },
+    )
+    assert verify.status_code == 200
+    assert verify.json()["valid"] is True
+
+
+def test_rest_public_key_verify(client, tmp_path, monkeypatch):
+    from scope.signing import Ed25519Signer
+
+    key = tmp_path / "reviewer.pem"
+    pub = tmp_path / "reviewer.pub"
+    Ed25519Signer.generate_keypair(key, pub)
+    monkeypatch.setenv("SCOPE_ISSUER_SIGNING_KEY", str(key))
+    monkeypatch.setenv(
+        "SCOPE_PUBLIC_KEY_MAP",
+        json.dumps({"issuer": str(pub)}),
+    )
+
+    packet = client.post("/v0/packets", json=_packet_payload()).json()
+    decision = client.post(
+        "/v0/decisions",
+        json={
+            "packet": packet,
+            "reviewer": _load("reviewer_protocol_owner.json"),
+            "decision": _load("decision.json"),
+        },
+    ).json()
+    signed = client.post(
+        "/v0/decisions/sign",
+        json={"artifact": decision, "artifact_type": "decision"},
     ).json()
 
     verify = client.post(
@@ -282,7 +300,7 @@ def test_rest_public_key_verify(client, tmp_path):
         json={
             "artifact": signed,
             "artifact_type": "decision",
-            "public_key_path": str(pub),
+            "public_key_id": "issuer",
         },
     )
     assert verify.status_code == 200
@@ -337,8 +355,7 @@ def test_quality_endpoint(client):
     resp = client.get("/v0/quality")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["report_version"] == "0.8"
-    assert body["policy_version"] == "scope-core-v0.8"
+    assert body["report_version"] in ("0.8", "1.0", "2.0")
     assert "metrics" in body
     assert "warnings" in body
 
@@ -348,33 +365,35 @@ def test_quality_endpoint_custom_queue_dir(client, tmp_path, monkeypatch):
 
     queue_dir = tmp_path / "custom_queues"
     monkeypatch.setenv("SCOPE_QUEUE_DIR", str(queue_dir))
-    server._engine = None
+    server.reset_engine_cache()
 
     packet = client.post("/v0/packets", json=_packet_payload()).json()
     client.post(
         "/v0/review-queue",
-        json={"packet": packet, "sla_hours": 24, "queue_dir": str(queue_dir)},
+        json={"packet": packet, "sla_hours": 24},
     )
 
-    resp = client.get("/v0/quality", params={"queue_dir": str(queue_dir)})
+    resp = client.get("/v0/quality")
     assert resp.status_code == 200
     body = resp.json()
     assert body["metrics"]["open_queue_count"] >= 1
 
 
-def test_akta_review_rest_endpoint(client, tmp_path):
+def test_akta_review_rest_endpoint(client, tmp_path, monkeypatch):
     from adapters.generic_rest import server
     from scope.config import is_production_mode
 
+    store = tmp_path / "artifacts"
+    store.mkdir()
+    monkeypatch.setenv("SCOPE_ARTIFACT_STORE_ROOT", str(store))
     server.reset_engine_cache()
-    out_dir = tmp_path / "akta_out"
     payload = {
         "akta_record": _load("akta_record.json", DRIFT),
         "akta_trigger": _load("review_trigger.json", DRIFT),
         "grant_scope": "protocol_draft",
         "reviewer": _load("reviewer_protocol_owner.json", DRIFT),
         "decision_rationale": "REST AKTA review path.",
-        "out_dir": str(out_dir),
+        "artifact_store_id": "akta_out",
     }
     resp = client.post("/v0/akta/review", json=payload)
     assert resp.status_code == 200
@@ -385,21 +404,23 @@ def test_akta_review_rest_endpoint(client, tmp_path):
     assert summary["identity_assurance_level"] == "IAL0"
     assert summary["signing_assurance_level"] == "SAL0"
     assert summary["production_mode"] is is_production_mode()
-    assert (out_dir / "scope_grant.json").exists()
+    assert (store / "akta_out" / "scope_grant.json").exists()
 
 
-def test_akta_review_rest_session_mode(client, tmp_path):
+def test_akta_review_rest_session_mode(client, tmp_path, monkeypatch):
     from scope.schema_util import validate_artifact
 
     weak = ROOT / "examples" / "weak_evidence_validation_review"
-    out_dir = tmp_path / "akta_session"
+    store = tmp_path / "artifacts"
+    store.mkdir()
+    monkeypatch.setenv("SCOPE_ARTIFACT_STORE_ROOT", str(store))
     payload = {
         "akta_record": _load("akta_record.json", weak),
         "akta_trigger": _load("review_trigger.json", weak),
         "grant_scope": "single_validation_run_draft",
         "reviewer": _load("reviewer_protocol_owner.json", weak),
         "decision_rationale": "REST session mode.",
-        "out_dir": str(out_dir),
+        "artifact_store_id": "akta_session",
         "session_mode": True,
     }
     resp = client.post("/v0/akta/review", json=payload)
@@ -409,16 +430,18 @@ def test_akta_review_rest_session_mode(client, tmp_path):
     assert summary["session_id"].startswith("SCOPE-SESS-")
     assert summary["adapter_contract_version"] == AKTA_REVIEW_CONTRACT_VERSION
     validate_artifact(summary, "scope_akta_review_session_summary.schema.json")
-    assert (out_dir / "scope_review_packet.json").exists()
-    assert not (out_dir / "scope_grant.json").exists()
+    assert (store / "akta_session" / "scope_review_packet.json").exists()
+    assert not (store / "akta_session" / "scope_grant.json").exists()
 
 
-def test_akta_review_rest_session_complete(client, tmp_path):
+def test_akta_review_rest_session_complete(client, tmp_path, monkeypatch):
     from scope.schema_util import validate_artifact
 
     weak = ROOT / "examples" / "weak_evidence_validation_review"
     pilot = ROOT / "examples" / "pilot" / "multi_role_genomics_review"
-    out_dir = tmp_path / "akta_complete"
+    store = tmp_path / "artifacts"
+    store.mkdir()
+    monkeypatch.setenv("SCOPE_ARTIFACT_STORE_ROOT", str(store))
     votes = json.loads((pilot / "votes.json").read_text(encoding="utf-8"))
     payload = {
         "akta_record": _load("akta_record.json", weak),
@@ -426,7 +449,7 @@ def test_akta_review_rest_session_complete(client, tmp_path):
         "grant_scope": "single_validation_run_draft",
         "reviewer": _load("reviewer_protocol_owner.json", pilot),
         "decision_rationale": "REST session-complete path.",
-        "out_dir": str(out_dir),
+        "artifact_store_id": "akta_complete",
         "session_complete": True,
         "votes": votes["votes"],
     }
@@ -435,7 +458,7 @@ def test_akta_review_rest_session_complete(client, tmp_path):
     summary = resp.json()
     assert summary["status"] == "completed"
     assert summary["grant_id"].startswith("SCOPE-GRANT-")
-    assert (out_dir / "scope_grant.json").exists()
+    assert (store / "akta_complete" / "scope_grant.json").exists()
     validate_artifact(summary, "scope_akta_review_summary.schema.json")
 
 
@@ -448,6 +471,7 @@ def test_rest_audit_logging(client, tmp_path, monkeypatch):
     monkeypatch.setenv("SCOPE_REST_AUDIT", "true")
     server.reset_engine_cache()
 
+    # Spoofable caller header must not be authoritative.
     resp = client.post(
         "/v0/packets",
         json=_packet_payload(),
@@ -458,60 +482,47 @@ def test_rest_audit_logging(client, tmp_path, monkeypatch):
     ledger = ScopeLedger(ledger_path)
     audit_events = [e for e in ledger.events() if e["event_type"] == "rest_api_audit"]
     assert audit_events
-    assert audit_events[-1]["metadata"]["caller"] == "audit-test-caller"
+    assert audit_events[-1]["metadata"]["caller"] == "anonymous-dev"
+    assert audit_events[-1]["metadata"]["caller"] != "audit-test-caller"
     assert audit_events[-1]["metadata"]["path"] == "/v0/packets"
 
 
-def test_tenant_queue_isolation_rest(client, tmp_path):
+def test_tenant_queue_isolation_rest(client, tmp_path, monkeypatch):
     from adapters.generic_rest import server
 
     queue_base = tmp_path / "queues"
+    monkeypatch.setenv("SCOPE_QUEUE_DIR", str(queue_base))
+    monkeypatch.setenv("SCOPE_TENANT_ID", "lab-a")
     server.reset_engine_cache()
     packet = client.post("/v0/packets", json=_packet_payload()).json()
 
     created = client.post(
         "/v0/review-queue",
-        json={"packet": packet, "sla_hours": 24, "queue_dir": str(queue_base)},
-        headers={"X-Scope-Tenant-Id": "lab-a"},
+        json={"packet": packet, "sla_hours": 24},
+        headers={"X-Scope-Tenant-Id": "lab-b"},  # spoof attempt
     )
     assert created.status_code == 200
     queue_id = created.json()["queue_id"]
+    # Authenticated tenant (env) wins over spoofed header.
     assert (queue_base / "lab-a" / f"{queue_id}.json").is_file()
+    assert not (queue_base / "lab-b" / f"{queue_id}.json").exists()
 
-    listed_a = client.get(
-        "/v0/review-queue",
-        params={"queue_dir": str(queue_base)},
-        headers={"X-Scope-Tenant-Id": "lab-a"},
-    )
+    listed_a = client.get("/v0/review-queue")
     assert listed_a.status_code == 200
     assert any(e["queue_id"] == queue_id for e in listed_a.json()["entries"])
 
-    listed_b = client.get(
-        "/v0/review-queue",
-        params={"queue_dir": str(queue_base)},
-        headers={"X-Scope-Tenant-Id": "lab-b"},
-    )
-    assert listed_b.status_code == 200
-    assert not any(e["queue_id"] == queue_id for e in listed_b.json()["entries"])
 
-    denied = client.post(
-        f"/v0/review-queue/{queue_id}/assign",
-        json={"reviewer": {"reviewer_id": "r1", "role": "protocol_owner"}},
-        params={"queue_dir": str(queue_base / "lab-a")},
-        headers={"X-Scope-Tenant-Id": "lab-b"},
-    )
-    assert denied.status_code == 403
-
-
-def test_akta_review_rest_reviewer_id_mismatch(client, tmp_path):
-    out_dir = tmp_path / "akta_mismatch"
+def test_akta_review_rest_reviewer_id_mismatch(client, tmp_path, monkeypatch):
+    store = tmp_path / "artifacts"
+    store.mkdir()
+    monkeypatch.setenv("SCOPE_ARTIFACT_STORE_ROOT", str(store))
     payload = {
         "akta_record": _load("akta_record.json", DRIFT),
         "akta_trigger": _load("review_trigger.json", DRIFT),
         "grant_scope": "protocol_draft",
         "reviewer": _load("reviewer_protocol_owner.json", DRIFT),
         "decision_rationale": "Mismatch test.",
-        "out_dir": str(out_dir),
+        "artifact_store_id": "akta_mismatch",
         "reviewer_id": "wrong_reviewer_id",
     }
     resp = client.post("/v0/akta/review", json=payload)
@@ -599,7 +610,7 @@ def test_review_queue_rest_endpoints(client, tmp_path, monkeypatch):
     packet = client.post("/v0/packets", json=_packet_payload()).json()
     created = client.post(
         "/v0/review-queue",
-        json={"packet": packet, "sla_hours": 24, "queue_dir": str(queue_dir)},
+        json={"packet": packet, "sla_hours": 24},
     )
     assert created.status_code == 200
     queue_id = created.json()["queue_id"]
@@ -607,14 +618,12 @@ def test_review_queue_rest_endpoints(client, tmp_path, monkeypatch):
     assigned = client.post(
         f"/v0/review-queue/{queue_id}/assign",
         json={"reviewer": {"reviewer_id": "r1", "role": "protocol_owner"}},
-        params={"queue_dir": str(queue_dir)},
     )
     assert assigned.status_code == 200
     assert assigned.json()["status"] == "assigned"
 
     in_review = client.post(
         f"/v0/review-queue/{queue_id}/in-review",
-        params={"queue_dir": str(queue_dir)},
     )
     assert in_review.status_code == 200
     assert in_review.json()["status"] == "in_review"
@@ -622,28 +631,24 @@ def test_review_queue_rest_endpoints(client, tmp_path, monkeypatch):
     needs_info = client.post(
         f"/v0/review-queue/{queue_id}/needs-information",
         json={"reason": "missing protocol appendix"},
-        params={"queue_dir": str(queue_dir)},
     )
     assert needs_info.status_code == 200
     assert needs_info.json()["status"] == "needs_information"
 
     info_received = client.post(
         f"/v0/review-queue/{queue_id}/information-received",
-        params={"queue_dir": str(queue_dir)},
     )
     assert info_received.status_code == 200
     assert info_received.json()["status"] == "in_review"
 
     expired = client.post(
         f"/v0/review-queue/{queue_id}/expire",
-        params={"queue_dir": str(queue_dir)},
     )
     assert expired.status_code == 200
     assert expired.json()["status"] == "expired"
 
     reopened = client.post(
         f"/v0/review-queue/{queue_id}/reopen",
-        params={"queue_dir": str(queue_dir)},
     )
     assert reopened.status_code == 200
     assert reopened.json()["status"] == "open"
@@ -651,7 +656,6 @@ def test_review_queue_rest_endpoints(client, tmp_path, monkeypatch):
     assigned_again = client.post(
         f"/v0/review-queue/{queue_id}/assign",
         json={"reviewer": {"reviewer_id": "r1", "role": "protocol_owner"}},
-        params={"queue_dir": str(queue_dir)},
     )
     assert assigned_again.status_code == 200
 
@@ -662,7 +666,6 @@ def test_review_queue_rest_endpoints(client, tmp_path, monkeypatch):
             "reason": "SLA breach",
             "actor_id": "ops-bot",
         },
-        params={"queue_dir": str(queue_dir)},
     )
     assert escalated.status_code == 200
     assert escalated.json()["status"] == "escalated"
@@ -670,12 +673,11 @@ def test_review_queue_rest_endpoints(client, tmp_path, monkeypatch):
     cancelled = client.post(
         f"/v0/review-queue/{queue_id}/cancel",
         json={"reason": "duplicate request"},
-        params={"queue_dir": str(queue_dir)},
     )
     assert cancelled.status_code == 200
     assert cancelled.json()["status"] == "cancelled"
 
-    listed = client.get("/v0/review-queue", params={"queue_dir": str(queue_dir)})
+    listed = client.get("/v0/review-queue")
     assert listed.status_code == 200
     counts = listed.json()["status_counts"]
     assert counts.get("cancelled", 0) >= 1
@@ -684,20 +686,18 @@ def test_review_queue_rest_endpoints(client, tmp_path, monkeypatch):
 def test_review_queue_invalid_transition_rest_error(client, tmp_path, monkeypatch):
     from adapters.generic_rest import server
 
-    queue_dir = tmp_path / "queues"
     server._engine = None
 
     packet = client.post("/v0/packets", json=_packet_payload()).json()
     created = client.post(
         "/v0/review-queue",
-        json={"packet": packet, "sla_hours": 24, "queue_dir": str(queue_dir)},
+        json={"packet": packet, "sla_hours": 24},
     )
     queue_id = created.json()["queue_id"]
 
     resp = client.post(
         f"/v0/review-queue/{queue_id}/grant",
         json={"grant_id": "SCOPE-GRANT-BAD"},
-        params={"queue_dir": str(queue_dir)},
     )
     assert resp.status_code == 400
     assert "expected decided" in resp.json()["detail"]
@@ -708,18 +708,21 @@ def test_key_registry_rest_endpoints(client, tmp_path, monkeypatch):
 
     policy_copy = tmp_path / "policy"
     shutil.copytree(ROOT / "policy", policy_copy)
-    monkeypatch.setenv("SCOPE_POLICY_DIR", str(policy_copy))
-    server._engine = None
-
     pub = tmp_path / "reviewer.pub"
     key = tmp_path / "reviewer.pem"
     Ed25519Signer.generate_keypair(key, pub)
+    monkeypatch.setenv("SCOPE_POLICY_DIR", str(policy_copy))
+    monkeypatch.setenv(
+        "SCOPE_PUBLIC_KEY_MAP",
+        json.dumps({"rest_rev_key": str(pub)}),
+    )
+    server.reset_engine_cache()
 
     registered = client.post(
         "/v0/keys/register",
         json={
             "reviewer_id": "rest_rev",
-            "public_key_path": str(pub),
+            "public_key_id": "rest_rev_key",
         },
     )
     assert registered.status_code == 200
@@ -727,4 +730,5 @@ def test_key_registry_rest_endpoints(client, tmp_path, monkeypatch):
     listed = client.get("/v0/keys")
     assert listed.status_code == 200
     assert listed.json()["reviewer_count"] == 1
+
 

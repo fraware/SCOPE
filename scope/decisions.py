@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
 from datetime import datetime, timezone
 from typing import Any
 
@@ -11,6 +10,7 @@ import jsonschema
 from scope.config import is_production_mode
 from scope.errors import DecisionValidationError, RoleValidationError, ScopeValidationError
 from scope.hash import attach_hash
+from scope.ids import new_decision_id as _new_decision_id
 from scope.policy import PolicyStore
 from scope.roles import (
     reviewer_info,
@@ -29,10 +29,6 @@ from scope.scopes import (
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def _new_decision_id() -> str:
-    return f"SCOPE-DEC-{uuid.uuid4().hex[:6].upper()}"
 
 
 class DecisionEngine:
@@ -102,18 +98,20 @@ class DecisionEngine:
             self._validate_unknown_scope_approval(
                 approved_scope, requested_scope, rev["role"], packet
             )
-            validate_approval_not_overbroad(
-                approved_scope,
-                requested_scope,
-                requested_tool,
-                self.policy,
-            )
-
-            if requested_scope and is_stronger(approved_scope, requested_scope, self.policy):
-                raise ScopeValidationError(
-                    f"Overbroad approval: '{approved_scope}' exceeds requested "
-                    f"'{requested_scope}'"
+            # Session votes may propose incompatible envelopes; resolution intersects later.
+            if not session_mode:
+                validate_approval_not_overbroad(
+                    approved_scope,
+                    requested_scope,
+                    requested_tool,
+                    self.policy,
                 )
+
+                if requested_scope and is_stronger(approved_scope, requested_scope, self.policy):
+                    raise ScopeValidationError(
+                        f"Overbroad approval: '{approved_scope}' exceeds requested "
+                        f"'{requested_scope}'"
+                    )
 
             decision_body["approved_scope"] = approved_scope
             decision_body["rejected_scope"] = decision_input.get(

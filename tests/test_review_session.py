@@ -115,7 +115,7 @@ def test_conflict_blocks_grant():
             "rationale": "narrower",
         },
     )
-    with pytest.raises(GrantValidationError, match="Conflicting"):
+    with pytest.raises(GrantValidationError, match="Incompatible approving envelopes"):
         engine.issue_grant_from_session(session, packet, [d1, d2])
 
 

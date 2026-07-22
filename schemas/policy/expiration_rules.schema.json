@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scope.dev/schemas/policy/expiration_rules.schema.json",
+  "title": "SCOPE Expiration Rules",
+  "type": "object",
+  "required": ["version", "default_expiration"],
+  "properties": {
+    "version": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "default_expiration": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "expires_after": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "ttl_seconds": { "type": ["integer", "null"] }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

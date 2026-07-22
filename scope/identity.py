@@ -172,7 +172,20 @@ def map_claims_to_reviewer(
                 role = mapped
                 break
     if not role:
-        role = cfg.get("default_role", "domain_scientist")
+        # Fail closed: never invent institutional authority from a default role.
+        if cfg.get("default_role"):
+            import warnings
+
+            warnings.warn(
+                "identity_mapping.default_role is deprecated and ignored; "
+                "missing role claim/group mapping fails closed",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        raise ScopeValidationError(
+            "Identity verified but no role claim or group mapping found. "
+            "Missing role authority fails closed (no default domain_scientist)."
+        )
 
     return VerifiedIdentity(
         reviewer_id=str(reviewer_id),

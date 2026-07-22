@@ -9,6 +9,7 @@ group_to_role:
   scope-system-owner: system_owner
   scope-biosecurity: biosecurity_reviewer
   scope-clinical: clinical_reviewer
-default_role: domain_scientist
+default_role: null
 issuer_required: true
 audience_required: true
+

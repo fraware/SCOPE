@@ -120,6 +120,33 @@ def test_pf_violation_inject_script(tmp_path: Path) -> None:
     assert metrics.get("runtime_violation_outcome_count", 0) > 0
 
 
+@pytest.mark.live_contract
+def test_akta_live_validation_when_repo_present(tmp_path):
+    from scope.external_contracts import AKTA_REPO_ENV, validate_akta_contract_live
+
+    repo = os.environ.get(AKTA_REPO_ENV)
+    if not repo or not Path(repo).is_dir():
+        pytest.skip(f"{AKTA_REPO_ENV} not set or path missing")
+    ok, message = validate_akta_contract_live({"packet_id": "SCOPE-PKT-LIVE"}, tmp_dir=tmp_path)
+    assert ok, message
+
+
+def test_institutional_live_contracts_gate_structure():
+    from scope.external_contracts import (
+        institutional_live_contracts_required,
+        live_contract_status,
+    )
+
+    status = live_contract_status()
+    assert "require_live_contracts" in status
+    assert "pf_core" in status
+    assert "pcs_core" in status
+    assert "akta" in status
+    # Default CI profile must not silently claim institutional readiness
+    if not institutional_live_contracts_required():
+        assert status["require_live_contracts"] is False
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="ecosystem_demo.sh requires bash")
 def test_ecosystem_demo_script_dry(tmp_path: Path) -> None:
     """Ecosystem demo script runs without live PF/PCS repos."""
