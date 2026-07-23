@@ -48,7 +48,11 @@ CREATE TABLE IF NOT EXISTS outbox (
     payload_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
     delivered_at TEXT,
-    attempts INTEGER NOT NULL DEFAULT 0
+    attempts INTEGER NOT NULL DEFAULT 0,
+    dead_lettered_at TEXT,
+    last_error TEXT,
+    next_attempt_at TEXT,
+    ack_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS auth_artifacts (
@@ -58,7 +62,29 @@ CREATE TABLE IF NOT EXISTS auth_artifacts (
     artifact_json TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL,
+    description TEXT NOT NULL
+);
 """
+
+# Incremental migrations for databases created before SCHEMA_VERSION.
+_MIGRATIONS: list[tuple[int, str, str]] = [
+    (
+        2,
+        "outbox_retry_dead_letter_ack",
+        """
+        ALTER TABLE outbox ADD COLUMN dead_lettered_at TEXT;
+        ALTER TABLE outbox ADD COLUMN last_error TEXT;
+        ALTER TABLE outbox ADD COLUMN next_attempt_at TEXT;
+        ALTER TABLE outbox ADD COLUMN ack_json TEXT;
+        """,
+    ),
+]
+
+SCHEMA_VERSION = 2
 
 
 class SqliteScopeLedger:
@@ -92,7 +118,62 @@ class SqliteScopeLedger:
         self._conn.execute("PRAGMA synchronous=FULL")
         self._conn.executescript(SCHEMA)
         self._conn.commit()
+        self._apply_migrations()
         self._verify_chain()
+
+    def _applied_schema_version(self) -> int:
+        row = self._conn.execute(
+            "SELECT MAX(version) AS v FROM schema_migrations"
+        ).fetchone()
+        if row is None or row["v"] is None:
+            return 1
+        return int(row["v"])
+
+    def _apply_migrations(self) -> None:
+        """Apply pending schema migrations; record versions for crash-safe upgrades."""
+        with self._lock:
+            current = self._applied_schema_version()
+            # Fresh databases created with current SCHEMA already have new columns;
+            # seed baseline version so migrations are not re-applied incorrectly.
+            cols = {
+                r["name"]
+                for r in self._conn.execute("PRAGMA table_info(outbox)").fetchall()
+            }
+            if current < 1:
+                current = 1
+            if "dead_lettered_at" in cols and current < SCHEMA_VERSION:
+                # Schema already includes v2 columns (new create path).
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO schema_migrations "
+                    "(version, applied_at, description) VALUES (?, ?, ?)",
+                    (SCHEMA_VERSION, _utc_now(), "bootstrap_current_schema"),
+                )
+                self._conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_outbox_pending "
+                    "ON outbox(tenant_id, delivered_at, dead_lettered_at, next_attempt_at)"
+                )
+                self._conn.commit()
+                return
+            for version, description, sql in _MIGRATIONS:
+                if version <= current:
+                    continue
+                try:
+                    self._conn.executescript(sql)
+                except sqlite3.OperationalError as exc:
+                    # Column may already exist on partially migrated DBs.
+                    if "duplicate column" not in str(exc).lower():
+                        raise
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO schema_migrations "
+                    "(version, applied_at, description) VALUES (?, ?, ?)",
+                    (version, _utc_now(), description),
+                )
+                self._conn.commit()
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_outbox_pending "
+                "ON outbox(tenant_id, delivered_at, dead_lettered_at, next_attempt_at)"
+            )
+            self._conn.commit()
 
     def _bound_tenant(self, tenant_id: str | None) -> str:
         """Mandatory tenant binding — cross-tenant access cannot omit WHERE."""
@@ -319,16 +400,8 @@ class SqliteScopeLedger:
                 if actor_id:
                     event["actor_id"] = actor_id
 
-                if self._delivering:
-                    try:
-                        state = self._delivering.deliver_remote(event, fail_closed=True)
-                    except LedgerDeliveryError as exc:
-                        self._conn.execute("ROLLBACK")
-                        raise LedgerError(str(exc)) from exc
-                    event["delivery_state"] = state
-                else:
-                    event["delivery_state"] = "delivered"
-
+                # Local commit first; remote delivery happens via outbox after COMMIT.
+                event["delivery_state"] = "pending"
                 event = attach_hash(event, "event_hash")
                 self._conn.execute(
                     "INSERT INTO ledger_events "
@@ -376,49 +449,228 @@ class SqliteScopeLedger:
 
     def drain_outbox(self, *, limit: int = 100) -> int:
         """Deliver pending outbox rows via configured remote sinks; mark delivered."""
+        result = self.process_outbox(limit=limit)
+        return int(result.get("delivered", 0))
+
+    def process_outbox(
+        self,
+        *,
+        limit: int = 100,
+        max_attempts: int = 8,
+        base_backoff_seconds: float = 1.0,
+    ) -> dict[str, int]:
+        """
+        Outbox worker with exponential backoff, ack persistence, and dead-lettering.
+
+        Reference-grade remote delivery — not a live WORM certification.
+        """
+        from datetime import datetime, timedelta, timezone
+
         if not self._delivering or not self._delivering.remote_sinks:
-            return 0
+            return {"delivered": 0, "retried": 0, "dead_lettered": 0}
+
         delivered = 0
+        retried = 0
+        dead_lettered = 0
+        now = datetime.now(timezone.utc)
+        now_iso = now.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, event_id, payload_json FROM outbox "
+                "SELECT id, event_id, payload_json, attempts FROM outbox "
                 "WHERE tenant_id = ? AND delivered_at IS NULL "
+                "AND dead_lettered_at IS NULL "
+                "AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
                 "ORDER BY id LIMIT ?",
-                (self.tenant_id, limit),
+                (self.tenant_id, now_iso, limit),
             ).fetchall()
             for row in rows:
                 event = json.loads(row["payload_json"])
+                attempts = int(row["attempts"] or 0)
                 try:
-                    self._delivering.deliver_remote(event, fail_closed=False)
-                except LedgerDeliveryError:
+                    state = self._delivering.deliver_remote(event, fail_closed=False)
+                    if state in ("failed", "spooled"):
+                        raise LedgerDeliveryError(
+                            f"Outbox delivery state={state} for {event.get('event_id')}"
+                        )
+                    ack = {
+                        "acked_at": now_iso,
+                        "delivery_state": state,
+                        "attempt": attempts + 1,
+                    }
                     self._conn.execute(
-                        "UPDATE outbox SET attempts = attempts + 1 WHERE id = ?",
-                        (row["id"],),
+                        "UPDATE outbox SET delivered_at = ?, attempts = ?, "
+                        "ack_json = ?, last_error = NULL, next_attempt_at = NULL "
+                        "WHERE id = ?",
+                        (now_iso, attempts + 1, json.dumps(ack, sort_keys=True), row["id"]),
                     )
-                    continue
-                self._conn.execute(
-                    "UPDATE outbox SET delivered_at = ?, attempts = attempts + 1 WHERE id = ?",
-                    (_utc_now(), row["id"]),
-                )
-                delivered += 1
+                    delivered += 1
+                except Exception as exc:  # noqa: BLE001 — record any delivery failure
+                    attempts += 1
+                    err = str(exc)[:500]
+                    if attempts >= max_attempts:
+                        self._conn.execute(
+                            "UPDATE outbox SET attempts = ?, dead_lettered_at = ?, "
+                            "last_error = ? WHERE id = ?",
+                            (attempts, now_iso, err, row["id"]),
+                        )
+                        dead_lettered += 1
+                    else:
+                        delay = base_backoff_seconds * (2 ** (attempts - 1))
+                        nxt = (now + timedelta(seconds=delay)).replace(microsecond=0)
+                        next_iso = nxt.isoformat().replace("+00:00", "Z")
+                        self._conn.execute(
+                            "UPDATE outbox SET attempts = ?, last_error = ?, "
+                            "next_attempt_at = ? WHERE id = ?",
+                            (attempts, err, next_iso, row["id"]),
+                        )
+                        retried += 1
             self._conn.commit()
-        return delivered
+        return {
+            "delivered": delivered,
+            "retried": retried,
+            "dead_lettered": dead_lettered,
+        }
 
-    def get_auth_artifact(self, artifact_id: str) -> dict[str, Any] | None:
-        """Fetch auth artifact bound to this ledger tenant only."""
+    def outbox_dead_letters(self) -> list[dict[str, Any]]:
         with self._lock:
-            row = self._conn.execute(
-                "SELECT artifact_json FROM auth_artifacts "
-                "WHERE artifact_id = ? AND tenant_id = ?",
-                (artifact_id, self.tenant_id),
-            ).fetchone()
+            rows = self._conn.execute(
+                "SELECT event_id, payload_json, attempts, last_error, dead_lettered_at "
+                "FROM outbox WHERE tenant_id = ? AND dead_lettered_at IS NOT NULL "
+                "ORDER BY id",
+                (self.tenant_id,),
+            ).fetchall()
+        return [
+            {
+                "event_id": r["event_id"],
+                "attempts": r["attempts"],
+                "last_error": r["last_error"],
+                "dead_lettered_at": r["dead_lettered_at"],
+                "payload": json.loads(r["payload_json"]),
+            }
+            for r in rows
+        ]
+
+    def load_auth_artifact(
+        self, artifact_id: str, *, artifact_type: str | None = None
+    ) -> dict[str, Any] | None:
+        """Load an auth artifact (grant/decision) from authoritative storage."""
+        with self._lock:
+            if artifact_type:
+                row = self._conn.execute(
+                    "SELECT artifact_json FROM auth_artifacts "
+                    "WHERE artifact_id = ? AND tenant_id = ? AND artifact_type = ?",
+                    (artifact_id, self.tenant_id, artifact_type),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT artifact_json FROM auth_artifacts "
+                    "WHERE artifact_id = ? AND tenant_id = ?",
+                    (artifact_id, self.tenant_id),
+                ).fetchone()
         if not row:
             return None
         payload: dict[str, Any] = json.loads(row["artifact_json"])
         return payload
 
+    def get_auth_artifact(self, artifact_id: str) -> dict[str, Any] | None:
+        """Fetch auth artifact bound to this ledger tenant only."""
+        return self.load_auth_artifact(artifact_id)
+
     def events_for_grant(self, grant_id: str) -> list[dict[str, Any]]:
         return [e for e in self.events() if e.get("grant_id") == grant_id]
+
+    def grant_use_count(self, grant_id: str, *, tenant_id: str | None = None) -> int:
+        tenant = self._bound_tenant(tenant_id)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT event_json FROM ledger_events "
+                "WHERE tenant_id = ? AND event_type = 'grant_used'",
+                (tenant,),
+            ).fetchall()
+        return sum(
+            1
+            for row in rows
+            if json.loads(row["event_json"]).get("grant_id") == grant_id
+        )
+
+    def try_consume_grant_use(
+        self,
+        grant_id: str,
+        *,
+        max_uses: int | None,
+        metadata: dict[str, Any] | None = None,
+        tenant_id: str | None = None,
+        actor_id: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Atomically consume one grant use under BEGIN IMMEDIATE.
+
+        Returns ``{"consumed": True, "uses": N, "event": ...}`` or
+        ``{"consumed": False, "uses": N, "code": "cardinality_exhausted", ...}``.
+        """
+        tenant = self._bound_tenant(tenant_id)
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                rows = self._conn.execute(
+                    "SELECT event_json FROM ledger_events "
+                    "WHERE tenant_id = ? AND event_type = 'grant_used'",
+                    (tenant,),
+                ).fetchall()
+                uses = sum(
+                    1
+                    for row in rows
+                    if json.loads(row["event_json"]).get("grant_id") == grant_id
+                )
+                if max_uses is not None and uses >= int(max_uses):
+                    self._conn.execute("ROLLBACK")
+                    return {
+                        "consumed": False,
+                        "uses": uses,
+                        "code": "cardinality_exhausted",
+                        "reason": "Grant cardinality exhausted",
+                    }
+
+                now = _utc_now()
+                event: dict[str, Any] = {
+                    "event_id": new_event_id(),
+                    "timestamp": now,
+                    "event_type": "grant_used",
+                    "tenant_id": tenant,
+                    "previous_event_hash": self._last_hash_unlocked(tenant),
+                    "delivery_state": "pending",
+                    "grant_id": grant_id,
+                }
+                if actor_id:
+                    event["actor_id"] = actor_id
+                if metadata:
+                    event["metadata"] = metadata
+                event = attach_hash(event, "event_hash")
+                self._conn.execute(
+                    "INSERT INTO ledger_events "
+                    "(event_id, tenant_id, event_type, event_json, event_hash, "
+                    "previous_event_hash, idempotency_key, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        event["event_id"],
+                        tenant,
+                        "grant_used",
+                        json.dumps(event, sort_keys=True),
+                        event["event_hash"],
+                        event["previous_event_hash"],
+                        None,
+                        now,
+                    ),
+                )
+                self._conn.execute("COMMIT")
+                return {"consumed": True, "uses": uses + 1, "event": event}
+            except Exception:
+                try:
+                    self._conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
 
     def grant_used(self, grant_id: str) -> bool:
         return any(e.get("event_type") == "grant_used" for e in self.events_for_grant(grant_id))

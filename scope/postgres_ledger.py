@@ -46,6 +46,16 @@ CREATE TABLE IF NOT EXISTS outbox (
     attempts INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS auth_artifacts (
+    artifact_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    artifact_type TEXT NOT NULL,
+    artifact_json JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_pg_auth_artifacts_tenant
+    ON auth_artifacts(tenant_id, artifact_type);
+
 -- Row-level security: FORCE so even table owners cannot bypass.
 ALTER TABLE ledger_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ledger_events FORCE ROW LEVEL SECURITY;
@@ -58,6 +68,13 @@ ALTER TABLE outbox ENABLE ROW LEVEL SECURITY;
 ALTER TABLE outbox FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS scope_outbox_tenant_isolation ON outbox;
 CREATE POLICY scope_outbox_tenant_isolation ON outbox
+    USING (tenant_id = current_setting('app.current_tenant', true))
+    WITH CHECK (tenant_id = current_setting('app.current_tenant', true));
+
+ALTER TABLE auth_artifacts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE auth_artifacts FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS scope_auth_artifacts_tenant_isolation ON auth_artifacts;
+CREATE POLICY scope_auth_artifacts_tenant_isolation ON auth_artifacts
     USING (tenant_id = current_setting('app.current_tenant', true))
     WITH CHECK (tenant_id = current_setting('app.current_tenant', true));
 """
@@ -275,6 +292,143 @@ class PostgresScopeLedger:
                 self._conn.rollback()
                 raise
 
+    def persist_auth_transaction(
+        self,
+        *,
+        decision: dict[str, Any],
+        grant: dict[str, Any],
+        queue_transition: dict[str, Any] | None = None,
+        tenant_id: str | None = None,
+        actor_id: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Atomically persist verified decision, grant, optional queue transition,
+        ledger event, and outbox row (parity with SqliteScopeLedger).
+        """
+        tenant = self._bound_tenant(tenant_id)
+        with self._lock:
+            try:
+                self._set_tenant_guc(tenant)
+                now = _utc_now()
+                with self._conn.cursor() as cur:
+                    for artifact_type, artifact in (
+                        ("decision", decision),
+                        ("grant", grant),
+                    ):
+                        artifact_id = str(
+                            artifact.get("decision_id") or artifact.get("grant_id")
+                        )
+                        cur.execute(
+                            "INSERT INTO auth_artifacts "
+                            "(artifact_id, tenant_id, artifact_type, artifact_json, created_at) "
+                            "VALUES (%s, %s, %s, %s::jsonb, %s) "
+                            "ON CONFLICT (artifact_id) DO UPDATE SET "
+                            "artifact_json = EXCLUDED.artifact_json, "
+                            "artifact_type = EXCLUDED.artifact_type, "
+                            "created_at = EXCLUDED.created_at",
+                            (
+                                artifact_id,
+                                tenant,
+                                artifact_type,
+                                json.dumps(artifact, sort_keys=True),
+                                now,
+                            ),
+                        )
+                    if queue_transition:
+                        qid = str(queue_transition.get("queue_id") or new_event_id())
+                        cur.execute(
+                            "INSERT INTO auth_artifacts "
+                            "(artifact_id, tenant_id, artifact_type, artifact_json, created_at) "
+                            "VALUES (%s, %s, %s, %s::jsonb, %s) "
+                            "ON CONFLICT (artifact_id) DO UPDATE SET "
+                            "artifact_json = EXCLUDED.artifact_json, "
+                            "artifact_type = EXCLUDED.artifact_type, "
+                            "created_at = EXCLUDED.created_at",
+                            (
+                                qid,
+                                tenant,
+                                "queue_transition",
+                                json.dumps(queue_transition, sort_keys=True),
+                                now,
+                            ),
+                        )
+
+                    event: dict[str, Any] = {
+                        "event_id": new_event_id(),
+                        "timestamp": now,
+                        "event_type": "grant_issued",
+                        "tenant_id": tenant,
+                        "previous_event_hash": self._last_hash_unlocked(tenant),
+                        "delivery_state": "pending",
+                        "packet_id": grant.get("source", {}).get("packet_id"),
+                        "decision_id": decision.get("decision_id"),
+                        "grant_id": grant.get("grant_id"),
+                        "metadata": {
+                            "atomic_auth_transaction": True,
+                            "approved_scope": (decision.get("decision") or {}).get(
+                                "approved_scope"
+                            ),
+                        },
+                    }
+                    if actor_id:
+                        event["actor_id"] = actor_id
+                    event = attach_hash(event, "event_hash")
+                    cur.execute(
+                        "INSERT INTO ledger_events "
+                        "(event_id, tenant_id, event_type, event_json, event_hash, "
+                        "previous_event_hash, idempotency_key, created_at) "
+                        "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s)",
+                        (
+                            event["event_id"],
+                            tenant,
+                            "grant_issued",
+                            json.dumps(event, sort_keys=True),
+                            event["event_hash"],
+                            event["previous_event_hash"],
+                            f"auth:{grant.get('grant_id')}",
+                            now,
+                        ),
+                    )
+                    cur.execute(
+                        "INSERT INTO outbox (event_id, tenant_id, payload_json, created_at) "
+                        "VALUES (%s, %s, %s::jsonb, %s)",
+                        (
+                            event["event_id"],
+                            tenant,
+                            json.dumps(event, sort_keys=True),
+                            now,
+                        ),
+                    )
+                self._conn.commit()
+                return event
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def load_auth_artifact(
+        self, artifact_id: str, *, artifact_type: str | None = None
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            self._set_tenant_guc(self.tenant_id)
+            with self._conn.cursor() as cur:
+                if artifact_type:
+                    cur.execute(
+                        "SELECT artifact_json FROM auth_artifacts "
+                        "WHERE artifact_id = %s AND tenant_id = %s AND artifact_type = %s",
+                        (artifact_id, self.tenant_id, artifact_type),
+                    )
+                else:
+                    cur.execute(
+                        "SELECT artifact_json FROM auth_artifacts "
+                        "WHERE artifact_id = %s AND tenant_id = %s",
+                        (artifact_id, self.tenant_id),
+                    )
+                row = cur.fetchone()
+        if not row:
+            return None
+        payload = row[0]
+        return payload if isinstance(payload, dict) else json.loads(payload)
+
     def events(self, *, tenant_id: str | None = None) -> list[dict[str, Any]]:
         tenant = self._bound_tenant(tenant_id)
         with self._lock:
@@ -325,6 +479,102 @@ class PostgresScopeLedger:
 
     def events_for_grant(self, grant_id: str) -> list[dict[str, Any]]:
         return [e for e in self.events() if e.get("grant_id") == grant_id]
+
+    def grant_use_count(self, grant_id: str, *, tenant_id: str | None = None) -> int:
+        tenant = self._bound_tenant(tenant_id)
+        with self._lock:
+            self._set_tenant_guc(tenant)
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT event_json FROM ledger_events "
+                    "WHERE tenant_id = %s AND event_type = 'grant_used'",
+                    (tenant,),
+                )
+                rows = cur.fetchall()
+        count = 0
+        for (payload,) in rows:
+            event = payload if isinstance(payload, dict) else json.loads(payload)
+            if event.get("grant_id") == grant_id:
+                count += 1
+        return count
+
+    def try_consume_grant_use(
+        self,
+        grant_id: str,
+        *,
+        max_uses: int | None,
+        metadata: dict[str, Any] | None = None,
+        tenant_id: str | None = None,
+        actor_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Atomically consume one grant use with SELECT ... FOR UPDATE serialization."""
+        tenant = self._bound_tenant(tenant_id)
+        with self._lock:
+            try:
+                self._set_tenant_guc(tenant)
+                with self._conn.cursor() as cur:
+                    # Serialize consumers for this grant via advisory lock.
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                        (f"scope-grant-use:{tenant}:{grant_id}",),
+                    )
+                    cur.execute(
+                        "SELECT event_json FROM ledger_events "
+                        "WHERE tenant_id = %s AND event_type = 'grant_used' "
+                        "FOR SHARE",
+                        (tenant,),
+                    )
+                    rows = cur.fetchall()
+                    uses = 0
+                    for (payload,) in rows:
+                        event = payload if isinstance(payload, dict) else json.loads(payload)
+                        if event.get("grant_id") == grant_id:
+                            uses += 1
+                    if max_uses is not None and uses >= int(max_uses):
+                        self._conn.rollback()
+                        return {
+                            "consumed": False,
+                            "uses": uses,
+                            "code": "cardinality_exhausted",
+                            "reason": "Grant cardinality exhausted",
+                        }
+
+                    now = _utc_now()
+                    event = {
+                        "event_id": new_event_id(),
+                        "timestamp": now,
+                        "event_type": "grant_used",
+                        "tenant_id": tenant,
+                        "previous_event_hash": self._last_hash_unlocked(tenant),
+                        "delivery_state": "pending",
+                        "grant_id": grant_id,
+                    }
+                    if actor_id:
+                        event["actor_id"] = actor_id
+                    if metadata:
+                        event["metadata"] = metadata
+                    event = attach_hash(event, "event_hash")
+                    cur.execute(
+                        "INSERT INTO ledger_events "
+                        "(event_id, tenant_id, event_type, event_json, event_hash, "
+                        "previous_event_hash, idempotency_key, created_at) "
+                        "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s)",
+                        (
+                            event["event_id"],
+                            tenant,
+                            "grant_used",
+                            json.dumps(event, sort_keys=True),
+                            event["event_hash"],
+                            event["previous_event_hash"],
+                            None,
+                            now,
+                        ),
+                    )
+                self._conn.commit()
+                return {"consumed": True, "uses": uses + 1, "event": event}
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def grant_used(self, grant_id: str) -> bool:
         return any(e.get("event_type") == "grant_used" for e in self.events_for_grant(grant_id))

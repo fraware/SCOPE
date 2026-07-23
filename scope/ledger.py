@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,7 @@ class ScopeLedger:
         self.path = Path(path) if path else None
         self._events: list[dict[str, Any]] = []
         self._delivery_failures = 0
+        self._lock = threading.RLock()
         self._delivering: DeliveringSink | None = None
         if delivering_sink is not None:
             self._delivering = delivering_sink
@@ -75,6 +77,28 @@ class ScopeLedger:
         return self._delivery_failures
 
     def append(
+        self,
+        event_type: str,
+        *,
+        actor_id: str | None = None,
+        reviewer_role: str | None = None,
+        packet_id: str | None = None,
+        decision_id: str | None = None,
+        grant_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            return self._append_unlocked(
+                event_type,
+                actor_id=actor_id,
+                reviewer_role=reviewer_role,
+                packet_id=packet_id,
+                decision_id=decision_id,
+                grant_id=grant_id,
+                metadata=metadata,
+            )
+
+    def _append_unlocked(
         self,
         event_type: str,
         *,
@@ -129,6 +153,37 @@ class ScopeLedger:
 
     def events_for_grant(self, grant_id: str) -> list[dict[str, Any]]:
         return [e for e in self._events if e.get("grant_id") == grant_id]
+
+    def grant_use_count(self, grant_id: str) -> int:
+        return sum(
+            1 for e in self.events_for_grant(grant_id) if e.get("event_type") == "grant_used"
+        )
+
+    def try_consume_grant_use(
+        self,
+        grant_id: str,
+        *,
+        max_uses: int | None,
+        metadata: dict[str, Any] | None = None,
+        actor_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Atomically consume one use under an in-process lock (JSONL reference)."""
+        with self._lock:
+            uses = self.grant_use_count(grant_id)
+            if max_uses is not None and uses >= int(max_uses):
+                return {
+                    "consumed": False,
+                    "uses": uses,
+                    "code": "cardinality_exhausted",
+                    "reason": "Grant cardinality exhausted",
+                }
+            event = self._append_unlocked(
+                "grant_used",
+                grant_id=grant_id,
+                metadata=metadata,
+                actor_id=actor_id,
+            )
+            return {"consumed": True, "uses": uses + 1, "event": event}
 
     def grant_used(self, grant_id: str) -> bool:
         """Return True if ledger records prior grant_used for this grant."""
