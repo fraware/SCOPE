@@ -79,35 +79,80 @@ class ReviewSession:
             )
 
         vote = self._build_vote(decision)
+        allow_multi = bool(self.quorum_policy.get("allow_same_reviewer_multiple_roles"))
+        vote_role = str(vote.get("reviewer_role") or "")
         for index, existing in enumerate(self.votes):
-            if (
-                existing["reviewer_id"] == reviewer_id
-                and not existing.get("superseded")
-            ):
-                if not replace:
+            if existing.get("superseded"):
+                continue
+            same_reviewer = existing["reviewer_id"] == reviewer_id
+            if not same_reviewer:
+                continue
+            same_role = str(existing.get("reviewer_role") or "") == vote_role
+            # Default: one active vote per reviewer. With explicit policy, one
+            # active vote per (reviewer, role) so a reviewer may fill multiple
+            # required roles only when allow_same_reviewer_multiple_roles is set.
+            if allow_multi and not same_role:
+                continue
+            if not replace:
+                existing_role = str(existing.get("reviewer_role") or "")
+                if vote_role and existing_role and vote_role != existing_role:
                     raise DecisionValidationError(
-                        f"Duplicate vote from reviewer {reviewer_id}; "
-                        "each reviewer may vote once per session "
-                        "(use --replace-vote to supersede)"
+                        f"Same reviewer {reviewer_id} cannot fill two required roles "
+                        "without explicit quorum_policy.allow_same_reviewer_multiple_roles"
                     )
-                # Keep superseded vote for audit; mark and append replacement.
-                existing["superseded"] = True
-                existing["superseded_at"] = _utc_now()
-                existing["superseded_by_vote_id"] = vote["vote_id"]
-                vote["supersedes_vote_id"] = existing["vote_id"]
-                self.votes.append(vote)
-                return vote
+                raise DecisionValidationError(
+                    f"Duplicate vote from reviewer {reviewer_id}; "
+                    "each reviewer may vote once per session "
+                    "(use --replace-vote to supersede)"
+                    + (f" for role {vote_role}" if allow_multi else "")
+                )
+            # Keep superseded vote for audit; mark and append replacement.
+            existing["superseded"] = True
+            existing["superseded_at"] = _utc_now()
+            existing["superseded_by_vote_id"] = vote["vote_id"]
+            vote["supersedes_vote_id"] = existing["vote_id"]
+            self.votes.append(vote)
+            return vote
+        if not allow_multi:
+            # Guard: without explicit policy, reject a second active role from
+            # the same reviewer even if uniqueness somehow diverged.
+            active_roles = {
+                str(v.get("reviewer_role") or "")
+                for v in self.votes
+                if v.get("reviewer_id") == reviewer_id and not v.get("superseded")
+            }
+            if active_roles and vote_role not in active_roles:
+                raise DecisionValidationError(
+                    f"Same reviewer {reviewer_id} cannot fill two required roles "
+                    "without explicit quorum_policy.allow_same_reviewer_multiple_roles"
+                )
         self.votes.append(vote)
         return vote
 
     def active_votes(self) -> list[dict[str, Any]]:
-        """Latest non-superseded vote per reviewer (deterministic order)."""
-        latest: dict[str, dict[str, Any]] = {}
+        """Latest non-superseded vote(s) per reviewer (deterministic order)."""
+        allow_multi = bool(self.quorum_policy.get("allow_same_reviewer_multiple_roles"))
+        if allow_multi:
+            latest: dict[tuple[str, str], dict[str, Any]] = {}
+            for vote in self.votes:
+                if vote.get("superseded"):
+                    continue
+                key = (str(vote["reviewer_id"]), str(vote.get("reviewer_role") or ""))
+                latest[key] = vote
+            return list(latest.values())
+        latest_by_reviewer: dict[str, dict[str, Any]] = {}
         for vote in self.votes:
             if vote.get("superseded"):
                 continue
-            latest[str(vote["reviewer_id"])] = vote
-        return list(latest.values())
+            latest_by_reviewer[str(vote["reviewer_id"])] = vote
+        return list(latest_by_reviewer.values())
+
+    def provisional_status(self) -> str:
+        """Raw-vote status (unverified). Not final institutional quorum."""
+        return self.status()
+
+    def superseded_vote_ids(self) -> list[str]:
+        return [str(v["vote_id"]) for v in self.votes if v.get("superseded")]
 
     def _build_vote(self, decision: dict[str, Any]) -> dict[str, Any]:
         """Build a vote retaining per-reviewer credential isolation metadata."""

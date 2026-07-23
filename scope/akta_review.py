@@ -329,9 +329,16 @@ def _run_session_complete(
     grant_path = out / "scope_grant.json"
 
     for path, data in ((packet_path, packet), (decision_path, decisions[0]), (grant_path, grant)):
+        from scope.grant_finalizer import thaw_grant
+
+        payload = thaw_grant(data) if path == grant_path else data
         with path.open("w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2, sort_keys=True)
+            json.dump(payload, fh, indent=2, sort_keys=True)
             fh.write("\n")
+    from scope.grant_finalizer import thaw_grant
+    from scope.grant_profiles import validate_grant_against_profile
+
+    validate_grant_against_profile(thaw_grant(grant))
 
     return _write_completed_summary(
         out,
@@ -461,9 +468,16 @@ def run_akta_review(
     grant_path = out / "scope_grant.json"
 
     for path, data in ((packet_path, packet), (decision_path, decision), (grant_path, grant)):
+        from scope.grant_finalizer import thaw_grant
+
+        payload = thaw_grant(data) if path == grant_path else data
         with path.open("w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2, sort_keys=True)
+            json.dump(payload, fh, indent=2, sort_keys=True)
             fh.write("\n")
+    from scope.grant_finalizer import thaw_grant
+    from scope.grant_profiles import validate_grant_against_profile
+
+    validate_grant_against_profile(thaw_grant(grant))
 
     return _write_completed_summary(
         out,

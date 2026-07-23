@@ -80,8 +80,17 @@ def export_session_pack(
     written["scope_session_resolution"] = rpath
 
     if grant is not None:
+        from scope.grant_finalizer import thaw_grant
+        from scope.grant_profiles import validate_grant_against_profile
+
+        grant_payload = thaw_grant(grant)
+        # Validate only complete grant artifacts (fixtures may pass stubs).
+        if grant_payload.get("grant_version") or grant_payload.get("grant_hash"):
+            validate_grant_against_profile(grant_payload)
         gpath = root / "scope_grant.json"
-        gpath.write_text(json.dumps(grant, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        gpath.write_text(
+            json.dumps(grant_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
         written["scope_grant"] = gpath
 
     summary = {
