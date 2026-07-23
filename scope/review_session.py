@@ -55,37 +55,84 @@ class ReviewSession:
         *,
         replace: bool = False,
     ) -> dict[str, Any]:
+        """
+        Record a vote. Each reviewer may cast one active vote.
+
+        When ``replace=True``, the prior active vote is marked ``superseded`` and
+        retained for audit; only the latest non-superseded vote counts for quorum.
+        """
         reviewer_id = decision["reviewer"]["reviewer_id"]
+        # Packet binding: vote must target this session's packet.
+        decision_packet = decision.get("packet_id") or (decision.get("source") or {}).get(
+            "packet_id"
+        )
+        if decision_packet and decision_packet != self.packet.get("packet_id"):
+            raise DecisionValidationError(
+                f"Vote packet_id {decision_packet} does not match session packet "
+                f"{self.packet.get('packet_id')}"
+            )
+        linked_hash = (decision.get("source") or {}).get("packet_hash")
+        session_hash = self.packet.get("packet_hash")
+        if linked_hash and session_hash and linked_hash != session_hash:
+            raise DecisionValidationError(
+                "Vote source.packet_hash does not match session packet_hash"
+            )
+
+        vote = self._build_vote(decision)
         for index, existing in enumerate(self.votes):
-            if existing["reviewer_id"] == reviewer_id:
+            if (
+                existing["reviewer_id"] == reviewer_id
+                and not existing.get("superseded")
+            ):
                 if not replace:
                     raise DecisionValidationError(
                         f"Duplicate vote from reviewer {reviewer_id}; "
-                        "each reviewer may vote once per session (use --replace-vote to supersede)"
+                        "each reviewer may vote once per session "
+                        "(use --replace-vote to supersede)"
                     )
-                vote = self._build_vote(decision)
-                self.votes[index] = vote
+                # Keep superseded vote for audit; mark and append replacement.
+                existing["superseded"] = True
+                existing["superseded_at"] = _utc_now()
+                existing["superseded_by_vote_id"] = vote["vote_id"]
+                vote["supersedes_vote_id"] = existing["vote_id"]
+                self.votes.append(vote)
                 return vote
-        vote = self._build_vote(decision)
         self.votes.append(vote)
         return vote
+
+    def active_votes(self) -> list[dict[str, Any]]:
+        """Latest non-superseded vote per reviewer (deterministic order)."""
+        latest: dict[str, dict[str, Any]] = {}
+        for vote in self.votes:
+            if vote.get("superseded"):
+                continue
+            latest[str(vote["reviewer_id"])] = vote
+        return list(latest.values())
 
     def _build_vote(self, decision: dict[str, Any]) -> dict[str, Any]:
         """Build a vote retaining per-reviewer credential isolation metadata."""
         reviewer = decision.get("reviewer") or {}
         provenance = decision.get("provenance") or {}
+        body = decision.get("decision") or {}
         return {
             "vote_id": _new_vote_id(),
             "session_id": self.session_id,
             "decision_id": decision["decision_id"],
             "reviewer_id": reviewer["reviewer_id"],
             "reviewer_role": reviewer["role"],
-            "decision_type": decision["decision"]["type"],
-            "approved_scope": decision["decision"].get("approved_scope"),
+            "decision_type": body["type"],
+            "approved_scope": body.get("approved_scope"),
+            "approved_authorization_envelope": body.get(
+                "approved_authorization_envelope"
+            )
+            or body.get("authorization_envelope"),
             "submitted_at": decision["decided_at"],
+            "superseded": False,
             "reviewer_public_key_ref": decision.get("reviewer_public_key_ref"),
             "reviewer_public_key_path": decision.get("reviewer_public_key_path"),
             "decision_signature": decision.get("decision_signature"),
+            "decision_hash": decision.get("decision_hash"),
+            "signed_payload_hash": decision.get("signed_payload_hash"),
             "identity_credential_ref": (
                 decision.get("identity_credential_ref")
                 or provenance.get("identity_credential_ref")
@@ -107,6 +154,7 @@ class ReviewSession:
             or provenance.get("signing_assurance_level"),
             "authority_checks": decision.get("authority_checks")
             or provenance.get("authority_checks"),
+            "canonical_decision": dict(decision),
         }
 
     @classmethod
@@ -150,30 +198,71 @@ class ReviewSession:
     def status(self) -> str:
         if self._safety_veto():
             return "safety_veto"
-        if self._has_conflict():
-            return "conflict"
+        conflict = self._envelope_conflict_status()
+        if conflict:
+            return conflict
         try:
             self.resolve()
             return "quorum_met"
-        except (DecisionValidationError, GrantValidationError):
-            if any(v["decision_type"].startswith("reject") for v in self.votes):
+        except (DecisionValidationError, GrantValidationError) as exc:
+            message = str(exc).lower()
+            if "no_effective_authorization" in message or "empty allowed" in message:
+                return "no_effective_authorization"
+            if any(
+                v["decision_type"].startswith("reject") for v in self.active_votes()
+            ):
                 return "rejected"
             return "pending"
 
-    def _has_conflict(self) -> bool:
+    def _envelope_conflict_status(self) -> str | None:
+        """Derive conflict status from envelope intersection, not legacy scope strings."""
+        from scope.authorization_envelope import (
+            AuthorizationEnvelope,
+            EnvelopeConflictError,
+            envelope_intersection,
+        )
+        from scope.scopes import envelope_for_scope
+
         approvals = [
-            v.get("approved_scope")
-            for v in self.votes
+            v
+            for v in self.active_votes()
             if v["decision_type"] in ("approve", "approve_narrower_scope")
-            and v.get("approved_scope")
         ]
-        return len(set(approvals)) > 1
+        if len(approvals) < 2:
+            return None
+        envelopes: list[AuthorizationEnvelope] = []
+        for vote in approvals:
+            raw = vote.get("approved_authorization_envelope")
+            if raw:
+                envelopes.append(AuthorizationEnvelope.from_dict(dict(raw)))
+            elif vote.get("approved_scope"):
+                envelopes.append(envelope_for_scope(str(vote["approved_scope"]), self.policy))
+        if len(envelopes) < 2:
+            return None
+        try:
+            result = envelopes[0]
+            for env in envelopes[1:]:
+                result = envelope_intersection(result, env)
+            if not result.allowed_tools:
+                return "no_effective_authorization"
+        except EnvelopeConflictError as exc:
+            ctype = (exc.conflict or {}).get("type")
+            if ctype == "family_mismatch":
+                return "capability_conflict"
+            if ctype == "target_conflict":
+                return "target_conflict"
+            return "capability_conflict"
+        return None
+
+    def _has_conflict(self) -> bool:
+        """Deprecated: use _envelope_conflict_status."""
+        return self._envelope_conflict_status() is not None
 
     def _safety_veto(self) -> bool:
         if not self.quorum_policy.get("safety_veto_roles"):
             return False
         veto_roles = set(self.quorum_policy["safety_veto_roles"])
-        for vote in self.votes:
+        for vote in self.active_votes():
             if vote["reviewer_role"] in veto_roles and vote["decision_type"] == "reject":
                 return True
         return False
@@ -186,7 +275,7 @@ class ReviewSession:
         mode = self.quorum_policy.get("mode", "require_all")
         approval_votes = [
             v
-            for v in self.votes
+            for v in self.active_votes()
             if v["decision_type"] in ("approve", "approve_narrower_scope")
         ]
 
@@ -217,40 +306,60 @@ class ReviewSession:
             raise GrantValidationError("No approving decisions for grant issuance")
 
         scopes = [v["approved_scope"] for v in approval_votes if v.get("approved_scope")]
-        if not scopes:
-            raise GrantValidationError("Approving votes missing approved_scope")
-
         from scope.authorization_envelope import (
+            AuthorizationEnvelope,
             EnvelopeConflictError,
             intersect_approving_envelopes,
         )
         from scope.scopes import envelope_for_scope, legacy_scope_for_envelope
 
         envelopes = []
-        for scope_name in scopes:
-            envelopes.append(envelope_for_scope(str(scope_name), self.policy))
+        for vote in approval_votes:
+            raw = vote.get("approved_authorization_envelope")
+            if raw:
+                envelopes.append(AuthorizationEnvelope.from_dict(dict(raw)))
+            elif vote.get("approved_scope"):
+                envelopes.append(
+                    envelope_for_scope(str(vote["approved_scope"]), self.policy)
+                )
+        if not envelopes:
+            raise GrantValidationError(
+                "Approving votes missing approved_authorization_envelope"
+            )
         try:
             resolved_env = intersect_approving_envelopes(envelopes)
         except EnvelopeConflictError as exc:
             raise GrantValidationError(
                 f"Incompatible approving envelopes: {exc.conflict}"
             ) from exc
+        if not resolved_env.allowed_tools:
+            raise GrantValidationError(
+                "no_effective_authorization: empty allowed-tool intersection"
+            )
 
         # Prefer an original vote scope label matching the resolved family/operation
         matching = []
         for scope_name in scopes:
-            env = envelope_for_scope(str(scope_name), self.policy)
+            if not scope_name:
+                continue
+            try:
+                env = envelope_for_scope(str(scope_name), self.policy)
+            except Exception:
+                continue
             if env.family == resolved_env.family and env.operation == resolved_env.operation:
                 matching.append(str(scope_name))
         if matching:
             narrowest = min(matching, key=lambda s: self.policy.scope_hierarchy.index(s))
         else:
-            narrowest = legacy_scope_for_envelope(resolved_env) or scopes[0]
+            narrowest = legacy_scope_for_envelope(resolved_env) or (
+                scopes[0] if scopes else f"{resolved_env.family}:{resolved_env.operation}"
+            )
         decision_ids = [v["decision_id"] for v in approval_votes]
 
         return {
             "approved_scope": narrowest,
             "authorization_envelope": resolved_env.to_dict(),
+            "resolved_authorization_envelope": resolved_env.to_dict(),
             "contributing_decisions": decision_ids,
             "contributing_roles": sorted({v["reviewer_role"] for v in approval_votes}),
             "quorum_mode": mode,
