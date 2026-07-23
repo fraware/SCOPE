@@ -8,6 +8,20 @@ org_units:
         roles: [system_owner]
       bio1:
         roles: [biosecurity_reviewer]
+      po1:
+        roles: [protocol_owner]
+      r1:
+        roles: [protocol_owner]
+      rev1:
+        roles: [protocol_owner]
+      reviewer_001:
+        roles: [protocol_owner]
+      reviewer_protocol_owner_drift:
+        roles: [protocol_owner]
+      r_a:
+        roles: [domain_scientist]
+      r_b:
+        roles: [protocol_owner]
   clinical_research:
     members:
       clin1:
@@ -20,6 +34,9 @@ delegations:
     granted_by: principal_investigator
 role_permissions:
   domain_scientist:
+    can_submit_decisions: true
+    can_vote_in_session: true
+  protocol_owner:
     can_submit_decisions: true
     can_vote_in_session: true
   system_owner:
