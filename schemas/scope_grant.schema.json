@@ -38,14 +38,42 @@
     },
     "authorization": {
       "type": "object",
-      "required": ["approved_scope", "allowed_tools", "blocked_tools"],
+      "required": ["allowed_tools", "blocked_tools"],
       "properties": {
-        "approved_scope": { "type": "string" },
+        "authorization_envelope": {
+          "type": "object",
+          "description": "Primary capability envelope; required for production grants"
+        },
+        "approved_scope": {
+          "type": "string",
+          "description": "Deprecated display/migration field only"
+        },
         "approved_actions": { "type": "array", "items": { "type": "string" } },
         "allowed_tools": { "type": "array", "items": { "type": "string" } },
         "blocked_tools": { "type": "array", "items": { "type": "string" } },
         "max_responsibility_level": { "type": "string" }
       }
+    },
+    "authorization_schema_version": {
+      "type": "string",
+      "const": "scientific-authorization-envelope-v2"
+    },
+    "authorization_schema_hash": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "issuer": {
+      "type": "object",
+      "properties": {
+        "issuer_identity": { "type": "string" },
+        "issuer_key_id": { "type": ["string", "null"] }
+      }
+    },
+    "grant_signature": { "type": "string" },
+    "signed_payload_hash": { "type": "string", "pattern": "^sha256:" },
+    "signature_algorithm": {
+      "type": "string",
+      "description": "Issuer signature algorithm; production grants use Ed25519"
     },
     "constraints": { "type": "object" },
     "expiration": { "type": "object" },
