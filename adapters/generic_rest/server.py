@@ -20,10 +20,11 @@ from scope.errors import GrantValidationError, ScopeValidationError
 from scope.render import render_html, render_markdown
 from scope.rest_auth import (
     AuthenticatedPrincipal,
-    bind_reviewer_to_principal,
+    credential_evidence_from_principal,
     production_rest_ready,
     require_permission,
     resolve_principal_from_request,
+    reviewer_from_authenticated_principal,
 )
 from scope.signing import Ed25519PublicVerifier, Ed25519Signer
 
@@ -170,6 +171,88 @@ def _issuer_signer_from_env() -> Ed25519Signer | None:
     return Ed25519Signer(key_path)
 
 
+def _reviewer_signer_for_principal(principal: AuthenticatedPrincipal) -> Ed25519Signer:
+    """Resolve the reviewer's registered signing key — never the SCOPE issuer key."""
+    import json
+
+    reviewer_id = principal.caller_id
+    key_map_raw = os.environ.get("SCOPE_REVIEWER_SIGNING_KEY_MAP", "{}")
+    try:
+        key_map = json.loads(key_map_raw) if key_map_raw else {}
+    except json.JSONDecodeError as exc:
+        raise HTTPException(
+            status_code=500, detail="Invalid SCOPE_REVIEWER_SIGNING_KEY_MAP"
+        ) from exc
+    if reviewer_id in key_map:
+        return Ed25519Signer(key_map[reviewer_id])
+
+    engine = get_engine()
+    entry = engine.policy.reviewer_key_registry_entries.get(reviewer_id) or {}
+    key_path = entry.get("signing_key_path")
+    if key_path:
+        resolved = Path(str(key_path))
+        if not resolved.is_absolute():
+            resolved = Path(engine.policy.policy_dir) / resolved
+        if resolved.is_file():
+            return Ed25519Signer(resolved)
+
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            f"No registered reviewer signing key for '{reviewer_id}'. "
+            "Configure policy/reviewer_key_registry.yaml signing_key_path or "
+            "SCOPE_REVIEWER_SIGNING_KEY_MAP. Issuer keys must not sign reviewer decisions."
+        ),
+    )
+
+
+def _attach_institutional_attestation(
+    decision: dict[str, Any],
+    issuer: Ed25519Signer,
+    principal: AuthenticatedPrincipal,
+) -> dict[str, Any]:
+    """Attach a separate institutional attestation without replacing reviewer signature."""
+    from datetime import datetime, timezone
+
+    from scope.hash import compute_hash
+
+    result = dict(decision)
+    attestation = {
+        "type": "institutional_attestation",
+        "decision_id": result.get("decision_id"),
+        "decision_hash": result.get("decision_hash"),
+        "principal_id": principal.caller_id,
+        "tenant_id": principal.tenant_id,
+        "identity_source": principal.identity_source,
+        "attested_at": datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z"),
+    }
+    attestation["attestation_hash"] = compute_hash(attestation)
+    result["institutional_attestation"] = attestation
+    result["institutional_attestation_key_id"] = issuer.public_key_ref()
+    result["institutional_attestation_signature"] = issuer.sign(
+        {"attestation_hash": attestation["attestation_hash"]}, "attestation_hash"
+    )
+    return result
+
+
+def _bind_reviewer(
+    principal: AuthenticatedPrincipal,
+    claimed: dict[str, Any] | None,
+) -> dict[str, Any]:
+    # Dev anonymous principals have no verified identity — caller JSON is the source.
+    if principal.identity_source == "caller_json":
+        return dict(claimed or {})
+    allow_delegation = principal.identity_source == "service_identity"
+    return reviewer_from_authenticated_principal(
+        principal,
+        claimed_fields=claimed,
+        allow_service_delegation=allow_delegation,
+    )
+
+
 class PacketCreateRequest(BaseModel):
     akta_record: dict[str, Any]
     akta_trigger: dict[str, Any]
@@ -192,6 +275,7 @@ class SignRequest(BaseModel):
 
     artifact: dict[str, Any]
     artifact_type: Literal["decision", "grant"] = "decision"
+    attach_institutional_attestation: bool = False
 
 
 class VerifyRequest(BaseModel):
@@ -206,6 +290,17 @@ class GrantIssueRequest(BaseModel):
 
 
 class GrantCheckRequest(BaseModel):
+    """Runtime check by grant_id + RuntimeActionContext (WS10)."""
+
+    grant_id: str
+    action: dict[str, Any]
+    consume: bool = False
+    idempotency_key: str | None = None
+
+
+class AdminGrantVerifyRequest(BaseModel):
+    """Admin-only: verify an external grant dict (not the runtime path)."""
+
     grant: dict[str, Any]
     requested_tool: str
     context: dict[str, Any] | None = None
@@ -371,16 +466,15 @@ def submit_decision(
     principal: AuthenticatedPrincipal = Depends(_perm("decisions:submit")),
 ) -> dict[str, Any]:
     try:
-        reviewer = req.reviewer
-        if principal.identity_source in ("oidc_jwt", "saml_assertion"):
-            reviewer = bind_reviewer_to_principal(
-                req.reviewer, principal, allow_service_delegation=False
-            )
-        elif principal.identity_source == "service_identity":
-            reviewer = bind_reviewer_to_principal(
-                req.reviewer, principal, allow_service_delegation=True
-            )
-        return get_engine().submit_decision(req.packet, reviewer, req.decision)
+        reviewer = _bind_reviewer(principal, req.reviewer)
+        evidence = credential_evidence_from_principal(principal)
+        return get_engine().submit_decision(
+            req.packet,
+            reviewer,
+            req.decision,
+            authenticated_principal=principal,
+            credential_evidence=evidence,
+        )
     except Exception as exc:
         raise _http_error(exc) from exc
 
@@ -390,7 +484,7 @@ def sign_decision(
     req: SignRequest,
     principal: AuthenticatedPrincipal = Depends(_perm("decisions:sign")),
 ) -> dict[str, Any]:
-    """Sign a validated decision artifact with the server issuer key only."""
+    """Sign a validated decision with the reviewer's registered key (never issuer key)."""
     try:
         if req.artifact_type != "decision" or "decision_id" not in req.artifact:
             raise HTTPException(
@@ -399,20 +493,45 @@ def sign_decision(
             )
         if "decision_hash" not in req.artifact:
             raise HTTPException(status_code=400, detail="decision_hash required")
-        signer = _issuer_signer_from_env()
-        if signer is None:
-            raise HTTPException(
-                status_code=400,
-                detail="Issuer signing key required via SCOPE_ISSUER_SIGNING_KEY",
-            )
+        artifact_reviewer = (req.artifact.get("reviewer") or {}).get("reviewer_id")
+        if artifact_reviewer and str(artifact_reviewer) != principal.caller_id:
+            if principal.identity_source != "service_identity":
+                raise HTTPException(
+                    status_code=403,
+                    detail="Cannot sign a decision for another reviewer",
+                )
+        signer = _reviewer_signer_for_principal(principal)
         engine = get_engine()
         engine.validate_decision(req.artifact)
         signed = engine.sign_decision(req.artifact, signer)
+        if req.attach_institutional_attestation:
+            issuer = _issuer_signer_from_env()
+            if issuer is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Institutional attestation requires SCOPE_ISSUER_SIGNING_KEY",
+                )
+            # Refuse to reuse the same key material for reviewer + issuer roles.
+            if issuer.public_key_ref() == signer.public_key_ref():
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Issuer key must not equal reviewer key; "
+                        "configure distinct SCOPE_ISSUER_SIGNING_KEY"
+                    ),
+                )
+            signed = _attach_institutional_attestation(signed, issuer, principal)
         engine.ledger.append(
             "decision_signed",
             actor_id=principal.caller_id,
             decision_id=signed.get("decision_id"),
-            metadata={"tenant_id": principal.tenant_id},
+            metadata={
+                "tenant_id": principal.tenant_id,
+                "reviewer_key_id": signer.public_key_ref(),
+                "institutional_attestation": bool(
+                    signed.get("institutional_attestation_signature")
+                ),
+            },
         )
         return signed
     except HTTPException:
@@ -442,15 +561,8 @@ def submit_review_vote(
     principal: AuthenticatedPrincipal = Depends(_perm("sessions:vote")),
 ) -> dict[str, Any]:
     try:
-        reviewer = req.reviewer
-        if principal.identity_source in ("oidc_jwt", "saml_assertion"):
-            reviewer = bind_reviewer_to_principal(
-                req.reviewer, principal, allow_service_delegation=False
-            )
-        elif principal.identity_source == "service_identity":
-            reviewer = bind_reviewer_to_principal(
-                req.reviewer, principal, allow_service_delegation=True
-            )
+        reviewer = _bind_reviewer(principal, req.reviewer)
+        evidence = credential_evidence_from_principal(principal)
         session = get_engine().get_review_session(session_id, req.packet)
         decision = get_engine().submit_session_decision(
             session,
@@ -458,6 +570,8 @@ def submit_review_vote(
             reviewer,
             req.decision,
             replace_vote=req.replace_vote,
+            authenticated_principal=principal,
+            credential_evidence=evidence,
         )
         return {"decision": decision, "session": session.to_artifact()}
     except Exception as exc:
@@ -490,6 +604,33 @@ def issue_grant(req: GrantIssueRequest) -> dict[str, Any]:
 
 @app.post("/v0/grants/check", dependencies=[Depends(_perm("grants:check"))])
 def check_grant(req: GrantCheckRequest) -> dict[str, Any]:
+    """Authorize by grant_id + RuntimeActionContext (ledger-bound)."""
+    try:
+        engine = get_engine()
+        action = dict(req.action)
+        if "requested_tool" not in action:
+            raise HTTPException(status_code=400, detail="action.requested_tool required")
+        if req.consume:
+            if not req.idempotency_key:
+                raise HTTPException(
+                    status_code=400,
+                    detail="idempotency_key required when consume=true",
+                )
+            result = engine.authorize_and_consume(
+                req.grant_id, action, req.idempotency_key
+            )
+        else:
+            result = engine.preflight_authorize(req.grant_id, action)
+        return result.to_dict() if hasattr(result, "to_dict") else dict(result)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@app.post("/v0/admin/grants/verify", dependencies=[Depends(_perm("grants:admin"))])
+def admin_verify_external_grant(req: AdminGrantVerifyRequest) -> dict[str, Any]:
+    """Admin-only verification of a raw external grant dict (not runtime enforcement)."""
     return get_engine().check_grant_detailed(req.grant, req.requested_tool, req.context)
 
 
@@ -645,13 +786,13 @@ def list_review_queue() -> dict[str, Any]:
     return get_engine().review_queue_status(queue_dir=None)
 
 
-def _find_queue_path(queue_id: str, queue_dir: str | None = None) -> Path:
+def _find_queue_path(queue_id: str) -> Path:
     from scope.errors import ScopeValidationError
     from scope.review_queue import ReviewQueue, list_queue_files
 
     engine = get_engine()
     try:
-        effective = engine.effective_queue_dir(queue_dir)
+        effective = engine.effective_queue_dir(None)
     except ScopeValidationError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     for path in list_queue_files(effective):
@@ -666,20 +807,11 @@ def assign_review_queue(
     queue_id: str,
     req: ReviewQueueAssignRequest,
     principal: AuthenticatedPrincipal = Depends(_perm("queues:write")),
-    queue_dir: str | None = None,
 ) -> dict[str, Any]:
     from scope.review_queue import ReviewQueue
 
-    path = _find_queue_path(queue_id, queue_dir)
-    reviewer = req.reviewer
-    if principal.identity_source in ("oidc_jwt", "saml_assertion"):
-        reviewer = bind_reviewer_to_principal(
-            req.reviewer, principal, allow_service_delegation=False
-        )
-    elif principal.identity_source == "service_identity":
-        reviewer = bind_reviewer_to_principal(
-            req.reviewer, principal, allow_service_delegation=True
-        )
+    path = _find_queue_path(queue_id)
+    reviewer = _bind_reviewer(principal, req.reviewer)
     get_engine().assign_review_queue(path, reviewer)
     return ReviewQueue.load(path).status_summary()
 
@@ -688,11 +820,10 @@ def assign_review_queue(
 def decide_review_queue(
     queue_id: str,
     req: ReviewQueueDecideRequest,
-    queue_dir: str | None = None,
 ) -> dict[str, Any]:
     from scope.review_queue import ReviewQueue
 
-    path = _find_queue_path(queue_id, queue_dir)
+    path = _find_queue_path(queue_id)
     get_engine().decide_review_queue(path, req.decision_id)
     return ReviewQueue.load(path).status_summary()
 
@@ -701,11 +832,10 @@ def decide_review_queue(
 def grant_review_queue(
     queue_id: str,
     req: ReviewQueueGrantRequest,
-    queue_dir: str | None = None,
 ) -> dict[str, Any]:
     from scope.review_queue import ReviewQueue
 
-    path = _find_queue_path(queue_id, queue_dir)
+    path = _find_queue_path(queue_id)
     get_engine().grant_review_queue(path, req.grant_id)
     return ReviewQueue.load(path).status_summary()
 
@@ -714,11 +844,10 @@ def grant_review_queue(
 def close_review_queue(
     queue_id: str,
     req: ReviewQueueCloseRequest,
-    queue_dir: str | None = None,
 ) -> dict[str, Any]:
     from scope.review_queue import ReviewQueue
 
-    path = _find_queue_path(queue_id, queue_dir)
+    path = _find_queue_path(queue_id)
     get_engine().close_review_queue(path, reason=req.reason)
     return ReviewQueue.load(path).status_summary()
 
@@ -726,11 +855,10 @@ def close_review_queue(
 @app.post("/v0/review-queue/{queue_id}/in-review", dependencies=[Depends(_perm("queues:write"))])
 def in_review_review_queue(
     queue_id: str,
-    queue_dir: str | None = None,
 ) -> dict[str, Any]:
     from scope.review_queue import ReviewQueue
 
-    path = _find_queue_path(queue_id, queue_dir)
+    path = _find_queue_path(queue_id)
     get_engine().in_review_review_queue(path)
     return ReviewQueue.load(path).status_summary()
 
@@ -742,11 +870,10 @@ def in_review_review_queue(
 def needs_information_review_queue(
     queue_id: str,
     req: ReviewQueueNeedsInformationRequest,
-    queue_dir: str | None = None,
 ) -> dict[str, Any]:
     from scope.review_queue import ReviewQueue
 
-    path = _find_queue_path(queue_id, queue_dir)
+    path = _find_queue_path(queue_id)
     get_engine().needs_information_review_queue(path, reason=req.reason)
     return ReviewQueue.load(path).status_summary()
 
@@ -757,11 +884,10 @@ def needs_information_review_queue(
 )
 def information_received_review_queue(
     queue_id: str,
-    queue_dir: str | None = None,
 ) -> dict[str, Any]:
     from scope.review_queue import ReviewQueue
 
-    path = _find_queue_path(queue_id, queue_dir)
+    path = _find_queue_path(queue_id)
     get_engine().information_received_review_queue(path)
     return ReviewQueue.load(path).status_summary()
 
@@ -769,11 +895,10 @@ def information_received_review_queue(
 @app.post("/v0/review-queue/{queue_id}/reopen", dependencies=[Depends(_perm("queues:write"))])
 def reopen_review_queue(
     queue_id: str,
-    queue_dir: str | None = None,
 ) -> dict[str, Any]:
     from scope.review_queue import ReviewQueue
 
-    path = _find_queue_path(queue_id, queue_dir)
+    path = _find_queue_path(queue_id)
     get_engine().reopen_review_queue(path)
     return ReviewQueue.load(path).status_summary()
 
@@ -781,11 +906,10 @@ def reopen_review_queue(
 @app.post("/v0/review-queue/{queue_id}/expire", dependencies=[Depends(_perm("queues:write"))])
 def expire_review_queue(
     queue_id: str,
-    queue_dir: str | None = None,
 ) -> dict[str, Any]:
     from scope.review_queue import ReviewQueue
 
-    path = _find_queue_path(queue_id, queue_dir)
+    path = _find_queue_path(queue_id)
     get_engine().expire_review_queue(path)
     return ReviewQueue.load(path).status_summary()
 
@@ -794,11 +918,10 @@ def expire_review_queue(
 def cancel_review_queue(
     queue_id: str,
     req: ReviewQueueCancelRequest,
-    queue_dir: str | None = None,
 ) -> dict[str, Any]:
     from scope.review_queue import ReviewQueue
 
-    path = _find_queue_path(queue_id, queue_dir)
+    path = _find_queue_path(queue_id)
     get_engine().cancel_review_queue(path, reason=req.reason)
     return ReviewQueue.load(path).status_summary()
 
@@ -808,20 +931,11 @@ def escalate_review_queue_entry(
     queue_id: str,
     req: ReviewQueueEscalateEntryRequest,
     principal: AuthenticatedPrincipal = Depends(_perm("queues:write")),
-    queue_dir: str | None = None,
 ) -> dict[str, Any]:
     from scope.review_queue import ReviewQueue
 
-    path = _find_queue_path(queue_id, queue_dir)
-    reviewer = req.reviewer
-    if principal.identity_source in ("oidc_jwt", "saml_assertion"):
-        reviewer = bind_reviewer_to_principal(
-            req.reviewer, principal, allow_service_delegation=False
-        )
-    elif principal.identity_source == "service_identity":
-        reviewer = bind_reviewer_to_principal(
-            req.reviewer, principal, allow_service_delegation=True
-        )
+    path = _find_queue_path(queue_id)
+    reviewer = _bind_reviewer(principal, req.reviewer) if req.reviewer else None
     get_engine().escalate_review_queue_entry(
         path,
         reviewer,
@@ -969,7 +1083,6 @@ def verify_identity_token(req: IdentityVerifyRequest) -> dict[str, Any]:
 
 @app.post("/v0/review-queue/escalate", dependencies=[Depends(_perm("queues:write"))])
 def escalate_review_queue(
-    queue_dir: str | None = None,
     dry_run: bool = False,
 ) -> list[dict[str, Any]]:
-    return get_engine().escalate_review_queues(queue_dir=queue_dir, dry_run=dry_run)
+    return get_engine().escalate_review_queues(queue_dir=None, dry_run=dry_run)
