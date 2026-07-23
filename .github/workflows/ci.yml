@@ -24,40 +24,191 @@ jobs:
       - name: Run CI (install, lint, typecheck, unit tests, evals)
         run: bash scripts/ci.sh
 
-  # Live institutional contracts — requires sibling repos / org vars. Skipped otherwise.
-  live-ecosystem:
+  # Institutional profile: live PostgreSQL always; live PF/PCS/AKTA when sibling
+  # checkouts / org vars are configured. Fail-closed when SCOPE_REQUIRE_LIVE_CONTRACTS.
+  #
+  # Org/repo VARIABLES (see docs/env.institutional.example):
+  #   PF_CORE_REPO | PF_CORE_REPO_CLONE_URL
+  #   PCS_CORE_REPO | PCS_CORE_REPO_CLONE_URL
+  #   AKTA_REPO | AKTA_REPO_CLONE_URL
+  #   PF_CORE_REPO_PATH / PCS_CORE_REPO_PATH / AKTA_REPO_PATH (self-hosted)
+  #   SCOPE_REQUIRE_LIVE_CONTRACTS=true
+  institutional:
     runs-on: ubuntu-latest
-    if: vars.PF_CORE_REPO_PATH != '' || vars.PCS_CORE_REPO_PATH != '' || vars.AKTA_REPO_PATH != '' || vars.SCOPE_REQUIRE_LIVE_CONTRACTS == 'true'
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: scope
+          POSTGRES_PASSWORD: scope
+          POSTGRES_DB: scope
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U scope -d scope"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Optional sibling checkouts
+        env:
+          PF_CORE_REPO: ${{ vars.PF_CORE_REPO }}
+          PF_CORE_REPO_CLONE_URL: ${{ vars.PF_CORE_REPO_CLONE_URL }}
+          PCS_CORE_REPO: ${{ vars.PCS_CORE_REPO }}
+          PCS_CORE_REPO_CLONE_URL: ${{ vars.PCS_CORE_REPO_CLONE_URL }}
+          AKTA_REPO: ${{ vars.AKTA_REPO }}
+          AKTA_REPO_CLONE_URL: ${{ vars.AKTA_REPO_CLONE_URL }}
+          PF_CORE_REPO_PATH_VAR: ${{ vars.PF_CORE_REPO_PATH }}
+          PCS_CORE_REPO_PATH_VAR: ${{ vars.PCS_CORE_REPO_PATH }}
+          AKTA_REPO_PATH_VAR: ${{ vars.AKTA_REPO_PATH }}
+          SCOPE_REQUIRE_LIVE_CONTRACTS: ${{ vars.SCOPE_REQUIRE_LIVE_CONTRACTS }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/siblings"
+
+          resolve_clone() {
+            local a="${1:-}" b="${2:-}"
+            if [ -n "$a" ]; then echo "$a"; elif [ -n "$b" ]; then echo "$b"; else echo ""; fi
+          }
+
+          clone_or_path() {
+            local label="$1" clone_url="$2" path_var="$3" dest="$4" env_name="$5"
+            if [ -n "$clone_url" ]; then
+              git clone --depth 1 "$clone_url" "$dest"
+              echo "${env_name}=$dest" >> "$GITHUB_ENV"
+              echo "Configured ${env_name} via clone ($label)"
+            elif [ -n "$path_var" ]; then
+              echo "${env_name}=$path_var" >> "$GITHUB_ENV"
+              echo "Configured ${env_name} via pre-mounted path ($label)"
+            else
+              echo "No clone URL or path for $label"
+              if [ "${SCOPE_REQUIRE_LIVE_CONTRACTS:-}" = "true" ] || [ "${SCOPE_REQUIRE_LIVE_CONTRACTS:-}" = "1" ] || [ "${SCOPE_REQUIRE_LIVE_CONTRACTS:-}" = "institutional" ]; then
+                echo "SCOPE_REQUIRE_LIVE_CONTRACTS requires ${env_name} (set ${label} clone URL or path org var)" >&2
+                exit 1
+              fi
+            fi
+          }
+
+          PF_URL="$(resolve_clone "${PF_CORE_REPO:-}" "${PF_CORE_REPO_CLONE_URL:-}")"
+          PCS_URL="$(resolve_clone "${PCS_CORE_REPO:-}" "${PCS_CORE_REPO_CLONE_URL:-}")"
+          AKTA_URL="$(resolve_clone "${AKTA_REPO:-}" "${AKTA_REPO_CLONE_URL:-}")"
+
+          clone_or_path "PF_CORE_REPO|PF_CORE_REPO_CLONE_URL" "$PF_URL" "${PF_CORE_REPO_PATH_VAR:-}" "$HOME/siblings/pf-core" "PF_CORE_REPO_PATH"
+          clone_or_path "PCS_CORE_REPO|PCS_CORE_REPO_CLONE_URL" "$PCS_URL" "${PCS_CORE_REPO_PATH_VAR:-}" "$HOME/siblings/pcs-core" "PCS_CORE_REPO_PATH"
+          clone_or_path "AKTA_REPO|AKTA_REPO_CLONE_URL" "$AKTA_URL" "${AKTA_REPO_PATH_VAR:-}" "$HOME/siblings/akta" "AKTA_REPO_PATH"
       - name: Set up Python
         uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
         with:
           python-version: "3.12"
-      - name: Install SCOPE
-        run: pip install -e ".[dev]"
+      - name: Run institutional CI profile
+        env:
+          SCOPE_CI_PROFILE: institutional
+          SCOPE_REQUIRE_LIVE_POSTGRES: "true"
+          SCOPE_LEDGER_DATABASE_URL: postgresql://scope:scope@localhost:5432/scope
+          SCOPE_LEDGER_BACKEND: postgres
+          SCOPE_REQUIRE_LIVE_CONTRACTS: ${{ vars.SCOPE_REQUIRE_LIVE_CONTRACTS }}
+        run: bash scripts/ci.sh --institutional
+
+  # Backward-compatible alias job: live contracts only (no Postgres). Prefer
+  # the institutional job for full institutional readiness.
+  live-ecosystem:
+    runs-on: ubuntu-latest
+    if: >-
+      vars.PF_CORE_REPO_PATH != '' ||
+      vars.PCS_CORE_REPO_PATH != '' ||
+      vars.AKTA_REPO_PATH != '' ||
+      vars.SCOPE_REQUIRE_LIVE_CONTRACTS == 'true' ||
+      vars.PF_CORE_REPO != '' ||
+      vars.PCS_CORE_REPO != '' ||
+      vars.AKTA_REPO != '' ||
+      vars.PF_CORE_REPO_CLONE_URL != '' ||
+      vars.PCS_CORE_REPO_CLONE_URL != '' ||
+      vars.AKTA_REPO_CLONE_URL != ''
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Optional sibling checkouts
+        env:
+          PF_CORE_REPO: ${{ vars.PF_CORE_REPO }}
+          PF_CORE_REPO_CLONE_URL: ${{ vars.PF_CORE_REPO_CLONE_URL }}
+          PCS_CORE_REPO: ${{ vars.PCS_CORE_REPO }}
+          PCS_CORE_REPO_CLONE_URL: ${{ vars.PCS_CORE_REPO_CLONE_URL }}
+          AKTA_REPO: ${{ vars.AKTA_REPO }}
+          AKTA_REPO_CLONE_URL: ${{ vars.AKTA_REPO_CLONE_URL }}
+          PF_CORE_REPO_PATH_VAR: ${{ vars.PF_CORE_REPO_PATH }}
+          PCS_CORE_REPO_PATH_VAR: ${{ vars.PCS_CORE_REPO_PATH }}
+          AKTA_REPO_PATH_VAR: ${{ vars.AKTA_REPO_PATH }}
+          SCOPE_REQUIRE_LIVE_CONTRACTS: ${{ vars.SCOPE_REQUIRE_LIVE_CONTRACTS }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/siblings"
+          resolve_clone() {
+            local a="${1:-}" b="${2:-}"
+            if [ -n "$a" ]; then echo "$a"; elif [ -n "$b" ]; then echo "$b"; else echo ""; fi
+          }
+          clone_or_path() {
+            local label="$1" clone_url="$2" path_var="$3" dest="$4" env_name="$5"
+            if [ -n "$clone_url" ]; then
+              git clone --depth 1 "$clone_url" "$dest"
+              echo "${env_name}=$dest" >> "$GITHUB_ENV"
+            elif [ -n "$path_var" ]; then
+              echo "${env_name}=$path_var" >> "$GITHUB_ENV"
+            else
+              if [ "${SCOPE_REQUIRE_LIVE_CONTRACTS:-}" = "true" ] || [ "${SCOPE_REQUIRE_LIVE_CONTRACTS:-}" = "1" ] || [ "${SCOPE_REQUIRE_LIVE_CONTRACTS:-}" = "institutional" ]; then
+                echo "SCOPE_REQUIRE_LIVE_CONTRACTS requires ${env_name}" >&2
+                exit 1
+              fi
+            fi
+          }
+          PF_URL="$(resolve_clone "${PF_CORE_REPO:-}" "${PF_CORE_REPO_CLONE_URL:-}")"
+          PCS_URL="$(resolve_clone "${PCS_CORE_REPO:-}" "${PCS_CORE_REPO_CLONE_URL:-}")"
+          AKTA_URL="$(resolve_clone "${AKTA_REPO:-}" "${AKTA_REPO_CLONE_URL:-}")"
+          clone_or_path "PF" "$PF_URL" "${PF_CORE_REPO_PATH_VAR:-}" "$HOME/siblings/pf-core" "PF_CORE_REPO_PATH"
+          clone_or_path "PCS" "$PCS_URL" "${PCS_CORE_REPO_PATH_VAR:-}" "$HOME/siblings/pcs-core" "PCS_CORE_REPO_PATH"
+          clone_or_path "AKTA" "$AKTA_URL" "${AKTA_REPO_PATH_VAR:-}" "$HOME/siblings/akta" "AKTA_REPO_PATH"
+      - name: Set up Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: "3.12"
+      - name: Install SCOPE (contracts first)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "./scientific-authorization-contracts"
+          python -m pip install -e ".[dev]"
       - name: Enforce institutional live-contract profile
         if: vars.SCOPE_REQUIRE_LIVE_CONTRACTS == 'true'
         env:
           SCOPE_REQUIRE_LIVE_CONTRACTS: "true"
-          PF_CORE_REPO_PATH: ${{ vars.PF_CORE_REPO_PATH }}
-          PCS_CORE_REPO_PATH: ${{ vars.PCS_CORE_REPO_PATH }}
-          AKTA_REPO_PATH: ${{ vars.AKTA_REPO_PATH }}
         run: |
           set -euo pipefail
           for var in PF_CORE_REPO_PATH PCS_CORE_REPO_PATH AKTA_REPO_PATH; do
-            if [ -z "${!var}" ]; then
+            if [ -z "${!var:-}" ] || [ ! -d "${!var}" ]; then
               echo "Institutional profile requires $var" >&2
               exit 1
             fi
           done
       - name: Live contract tests
         env:
-          PF_CORE_REPO_PATH: ${{ vars.PF_CORE_REPO_PATH }}
-          PCS_CORE_REPO_PATH: ${{ vars.PCS_CORE_REPO_PATH }}
-          AKTA_REPO_PATH: ${{ vars.AKTA_REPO_PATH }}
           SCOPE_REQUIRE_LIVE_CONTRACTS: ${{ vars.SCOPE_REQUIRE_LIVE_CONTRACTS }}
         run: pytest tests/test_live_contracts.py -m live_contract -v
+
+  # Fail-closed dependency audit on release branches.
+  dependency-audit:
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/heads/release/') || startsWith(github.base_ref, 'release/') || contains(github.ref, 'release/')
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Set up Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: "3.12"
+      - name: Install packages then audit
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "./scientific-authorization-contracts"
+          python -m pip install -e ".[dev]"
+          python -m pip install pip-audit
+          pip-audit --strict
 
   codeql:
     runs-on: ubuntu-latest

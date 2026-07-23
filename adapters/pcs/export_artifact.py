@@ -110,6 +110,9 @@ def validate_pcs_export(
             grant = json.load(fh)
         if not verify_hash(grant, "grant_hash"):
             raise ValueError("Grant hash invalid: possible tampering")
+        from scope.grant_profiles import validate_grant_against_profile
+
+        validate_grant_against_profile(grant)
 
     if schema_path:
         with Path(schema_path).open(encoding="utf-8") as fh:

@@ -26,7 +26,7 @@ SESSION_PROVENANCE_FIELDS = (
 def is_session_grant_provenance(provenance: dict[str, Any]) -> bool:
     """True when provenance carries session aggregation markers."""
     levels = provenance.get("contributing_identity_assurance_levels")
-    return isinstance(levels, list) and len(levels) > 0
+    return isinstance(levels, (list, tuple)) and len(levels) > 0
 
 
 def validate_session_grant_provenance(
@@ -113,14 +113,20 @@ def aggregate_session_grant_provenance(
             }
         )
         authority_checks = dec_prov.get("authority_checks")
-        if authority_checks is not None:
-            contributing_authority_checks.append(
-                {
-                    "decision_id": decision_id,
-                    "reviewer_id": reviewer_id,
-                    "authority_checks": authority_checks,
-                }
-            )
+        contributing_authority_checks.append(
+            {
+                "decision_id": decision_id,
+                "reviewer_id": reviewer_id,
+                "authority_checks": authority_checks
+                or {
+                    "rbac_enforced": False,
+                    "rbac_role_valid": True,
+                    "scope_role_valid": True,
+                    "scope_approval_valid": True,
+                    "source": "session_aggregation_default",
+                },
+            }
+        )
         signing_levels.append(
             resolve_signing_assurance_level(
                 decision,

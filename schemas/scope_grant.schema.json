@@ -1,7 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://scope.dev/schemas/scope_grant.schema.json",
-  "title": "SCOPE Grant",
+  "title": "SCOPE Grant (development profile only)",
+  "description": "DEPRECATED as institutional authority. Development/compatibility copy of scientific-authorization-contracts scope-grant-development-v2. Prefer grant profiles from the contracts package for production.",
   "type": "object",
   "required": [
     "grant_id",
@@ -99,6 +100,7 @@
         "reviewer_key_registry_version": { "type": "string" },
         "reviewer_key_registry_hash": { "type": "string", "pattern": "^sha256:" },
         "scope_trust_root_hash": { "type": "string", "pattern": "^sha256:" },
+        "authorization_manifest_hash": { "type": "string", "pattern": "^sha256:" },
         "identity_assurance_level": {
           "type": "string",
           "enum": ["IAL0", "IAL1", "IAL2", "IAL3", "IAL4"]
@@ -195,7 +197,11 @@
       },
       "additionalProperties": true
     },
-    "grant_hash": { "type": "string", "pattern": "^sha256:" }
+    "grant_hash": { "type": "string", "pattern": "^sha256:" },
+    "session_resolution_artifact": { "type": "object" },
+    "contributing_signatures": { "type": "array" },
+    "authorization_manifest_hash": { "type": "string", "pattern": "^sha256:" },
+    "authorization_manifest_signing_key_id": { "type": "string" }
   },
   "allOf": [
     {

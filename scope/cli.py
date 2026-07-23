@@ -33,10 +33,13 @@ def _engine(
     ledger: str | None,
     session_store: SessionStore | None = None,
 ) -> ScopeEngine:
+    # CLI paths opt out of the hard production dep gate; callers that need
+    # institutional production wiring pass an engine constructed explicitly.
     return ScopeEngine.from_policy_dir(
         policy or "policy/",
         ledger_path=ledger,
         session_store=session_store,
+        require_production_deps=False,
     )
 
 

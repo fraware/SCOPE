@@ -531,13 +531,24 @@ class VerifiedRemoteSink(LedgerSink):
         return "verified_remote_ack"
 
 
+LIFECYCLE_OUTBOX_EVENTS = frozenset(
+    {
+        "grant_issued",
+        "grant_used",
+        "grant_revoked",
+        "grant_expired",
+        "grant_superseded",
+        "reviewer_withdrawal",
+        "runtime_violation",
+        "runtime_scope_violation",
+        "runtime_scope_violation_attempted",
+    }
+)
+
+
 def is_high_risk_ledger_event(event_type: str, metadata: dict[str, Any] | None = None) -> bool:
     meta = metadata or {}
-    if event_type in (
-        "grant_issued",
-        "grant_revoked",
-        "runtime_scope_violation",
-    ):
+    if event_type in LIFECYCLE_OUTBOX_EVENTS:
         return True
     if event_type == "decision_submitted":
         approved = meta.get("approved_scope")

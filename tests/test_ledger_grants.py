@@ -86,6 +86,9 @@ def test_protocol_version_change_expires(tmp_path):
 
 def test_evidence_state_change_expires(tmp_path):
     engine, grant, ctx, _ = _make_grant(tmp_path)
+    from scope.grant_finalizer import thaw_grant
+
+    grant = thaw_grant(grant)
     grant["expiration"]["expires_after"] = ["evidence_state_change"]
     stale = {**ctx, "evidence_state": "E0_unknown"}
     assert not engine.check_grant(grant, "protocol_editor.draft_change", stale)

@@ -1,80 +1,75 @@
-"""SCOPE bridge to scientific-authorization-contracts."""
+"""SCOPE bridge to scientific-authorization-contracts (installed package only)."""
 
 from __future__ import annotations
 
 import hashlib
-import json
-import sys
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-_REPO_ROOT = Path(__file__).resolve().parents[1]
-_CONTRACTS_ROOT = _REPO_ROOT / "scientific-authorization-contracts"
-_CONTRACTS_PYTHON = _CONTRACTS_ROOT / "python"
+import scientific_authorization_contracts as contracts
 
-ENVELOPE_VERSION = "scientific-authorization-envelope-v2"
+ENVELOPE_VERSION = contracts.ENVELOPE_VERSION
 ENVELOPE_SCHEMA_NAME = "authorization_envelope.v2.schema.json"
 GRANT_V2_SCHEMA_NAME = "scope_grant.v2.schema.json"
 GRANT_STATUS_SCHEMA_NAME = "scope_grant_status.v1.schema.json"
+GRANT_PROFILE_DEVELOPMENT = contracts.GRANT_PROFILE_DEVELOPMENT
+GRANT_PROFILE_INSTITUTIONAL = contracts.GRANT_PROFILE_INSTITUTIONAL
+
+
+def load_grant_profile_schema(profile: str = "development") -> dict[str, Any]:
+    return contracts.load_grant_profile_schema(profile)
 
 
 def contracts_root() -> Path:
-    return _CONTRACTS_ROOT
-
-
-def _ensure_contracts_import_path() -> None:
-    path = str(_CONTRACTS_PYTHON)
-    if path not in sys.path:
-        sys.path.insert(0, path)
-
-
-@lru_cache(maxsize=1)
-def _contracts():
-    _ensure_contracts_import_path()
-    import scientific_authorization_contracts as contracts  # type: ignore[import-not-found]
-
-    return contracts
+    return contracts.contracts_root()
 
 
 def capability_families() -> frozenset[str]:
-    return _contracts().capability_families()
+    return contracts.capability_families()
 
 
 def family_operations() -> dict[str, list[str]]:
-    return _contracts().family_operations()
+    return contracts.family_operations()
 
 
 def responsibility_rank() -> dict[str, int]:
-    return _contracts().responsibility_rank()
+    return contracts.responsibility_rank()
 
 
 def expiration_events() -> frozenset[str]:
-    return _contracts().expiration_events()
+    return contracts.expiration_events()
 
 
 def legacy_scope_migration() -> dict[str, tuple[str, str]]:
-    return _contracts().legacy_scope_migration()
+    return contracts.legacy_scope_migration()
 
 
 def target_types() -> frozenset[str]:
-    return _contracts().target_types()
+    return contracts.target_types()
 
 
 def constraint_types() -> dict[str, dict[str, Any]]:
-    return _contracts().constraint_types()
+    return contracts.constraint_types()
 
 
 def load_contract_schema(name: str) -> dict[str, Any]:
-    return _contracts().load_schema(name)
+    return contracts.load_schema(name)
 
 
 def authorization_envelope_schema_hash() -> str:
-    return _contracts().authorization_envelope_schema_hash()
+    return contracts.authorization_envelope_schema_hash()
+
+
+def contracts_package_content_hash() -> str:
+    return contracts.contracts_package_content_hash()
+
+
+def runtime_evaluator_registry_hash() -> str:
+    return contracts.runtime_evaluator_registry_hash()
 
 
 def authorization_schema_provenance() -> dict[str, str]:
-    return _contracts().authorization_schema_provenance()
+    return contracts.authorization_schema_provenance()
 
 
 def schema_bytes_hash(path: Path) -> str:
@@ -83,11 +78,4 @@ def schema_bytes_hash(path: Path) -> str:
 
 
 def load_conformance_cases(kind: str) -> list[dict[str, Any]]:
-    root = _CONTRACTS_ROOT / "conformance" / kind
-    if not root.is_dir():
-        return []
-    cases: list[dict[str, Any]] = []
-    for path in sorted(root.glob("*.json")):
-        with path.open(encoding="utf-8") as fh:
-            cases.append(json.load(fh))
-    return cases
+    return contracts.load_conformance_cases(kind)

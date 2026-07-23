@@ -194,17 +194,21 @@ def write_signed_manifest(
 
 
 def production_manifest_required() -> bool:
-    """True when production/institutional profiles must authenticate the manifest."""
+    """True when production/institutional profiles must authenticate the manifest.
+
+    The unsigned-manifest escape hatch is disabled whenever production mode is
+    active (``SCOPE_PRODUCTION_MODE``). Development may still set
+    ``SCOPE_ALLOW_UNSIGNED_AUTHORIZATION_MANIFEST`` to skip signature gates.
+    """
     from scope.config import is_production_mode
 
+    if is_production_mode():
+        return True
     allow_unsigned = os.environ.get(
         "SCOPE_ALLOW_UNSIGNED_AUTHORIZATION_MANIFEST", ""
     ).lower() in ("1", "true", "yes")
-    if allow_unsigned and not is_production_mode():
+    if allow_unsigned:
         return False
-    if allow_unsigned and is_production_mode():
-        # Explicit escape hatch — still not institutional-ready.
-        return False
-    return is_production_mode() or os.environ.get(
+    return os.environ.get(
         "SCOPE_REQUIRE_SIGNED_AUTHORIZATION_MANIFEST", ""
     ).lower() in ("1", "true", "yes", "institutional")

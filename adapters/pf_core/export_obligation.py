@@ -53,6 +53,9 @@ def validate_pf_export(
         raise ValueError("PF obligation grant_hash does not match source grant")
     if not verify_hash(grant, "grant_hash"):
         raise ValueError("Source grant hash is invalid (possible tampering)")
+    from scope.grant_profiles import validate_grant_against_profile
+
+    validate_grant_against_profile(dict(grant))
     if schema_path:
         with Path(schema_path).open(encoding="utf-8") as fh:
             schema = json.load(fh)

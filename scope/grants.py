@@ -5,8 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-import jsonschema
-
 from scope.authorization_envelope import (
     AuthorizationEnvelope,
     envelope_from_legacy_scope,
@@ -16,11 +14,11 @@ from scope.config import is_production_mode, require_signatures
 from scope.decision_verification import VerifiedDecision, require_verified_decision
 from scope.errors import GrantValidationError
 from scope.expiration import check_expiration
-from scope.hash import attach_hash
+from scope.grant_finalizer import GrantDraft
+from scope.grant_profiles import validate_grant_against_profile
 from scope.ids import new_grant_id
 from scope.policy import PolicyStore
 from scope.scopes import allowed_tools_for_scope, blocked_tools_for_scope, validate_scope
-from scope.signing import Signer, attach_signature
 
 
 def _utc_now() -> str:
@@ -39,17 +37,13 @@ class GrantEngine:
         *,
         constraints: dict[str, Any] | None = None,
         contributing_signatures: list[dict[str, Any]] | None = None,
-        issuer_signer: Signer | None = None,
         issuer_identity: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> GrantDraft:
         """
-        Issue a grant from a cryptographically verified decision only.
+        Assemble an unsigned grant draft from a cryptographically verified decision.
 
-        ``verified_decision`` must be a ``VerifiedDecision``. Plain dicts that
-        merely contain ``decision_signature`` are rejected.
-
-        Production mode requires an issuer signer; unsigned grants never leave
-        ``issue`` when signatures are required.
+        Hashing and signing happen only in ``finalize_and_sign_grant``.
+        ``verified_decision`` must be a ``VerifiedDecision``.
         """
         verified = require_verified_decision(verified_decision)
         decision = verified.as_dict()
@@ -85,9 +79,12 @@ class GrantEngine:
                 "Grant issuance requires approved_authorization_envelope"
             )
 
-        allowed = list(envelope.allowed_tools) or (
-            allowed_tools_for_scope(approved_scope, self.policy) if approved_scope else []
-        )
+        if envelope_raw is not None and "allowed_tools" not in dict(envelope_raw):
+            raise GrantValidationError(
+                "absent allowed_tools is invalid; use [] for deny-all"
+            )
+        # Empty allowlist is deny-all; never refill from legacy scope policy.
+        allowed = list(envelope.allowed_tools)
         blocked = list(envelope.blocked_tools)
         if approved_scope:
             blocked = sorted(
@@ -222,35 +219,13 @@ class GrantEngine:
                 }
                 for e in contributing_signatures
             ]
-        grant = attach_hash(grant, "grant_hash")
 
         if require_signatures() and not decision.get("decision_signature"):
             raise GrantValidationError(
                 "Production mode requires signed decision before grant issue"
             )
 
-        if issuer_signer is None and (require_signatures() or is_production_mode()):
-            raise GrantValidationError(
-                "Production grant issuance requires an issuer signer; "
-                "unsigned grants cannot leave issue_grant"
-            )
-
-        if issuer_signer is not None:
-            grant = attach_signature(
-                grant,
-                issuer_signer,
-                hash_field="grant_hash",
-                signature_field="grant_signature",
-            )
-            grant["issuer"]["issuer_key_id"] = issuer_signer.public_key_ref()
-            grant["signature_algorithm"] = "Ed25519"
-            grant = attach_hash(grant, "grant_hash")
-            grant["signed_payload_hash"] = grant["grant_hash"]
-            grant["grant_signature"] = issuer_signer.sign(grant, "grant_hash")
-            grant["issuer"]["issuer_key_id"] = issuer_signer.public_key_ref()
-            grant["signature_algorithm"] = "Ed25519"
-
-        return grant
+        return GrantDraft(body=grant)
 
     def check(
         self,
@@ -278,11 +253,8 @@ class GrantEngine:
             return False, f"Tool '{requested_tool}' not in allowed tools", "tool_not_allowed"
         return True, None, None
 
-    def validate(self, grant: dict[str, Any]) -> None:
-        from scope.session_provenance import validate_session_grant_provenance
-
-        provenance = grant.get("provenance") or {}
-        source = grant.get("source") or {}
-        validate_session_grant_provenance(provenance, source=source)
-        if self.schema:
-            jsonschema.validate(instance=grant, schema=self.schema)
+    def validate(self, grant: dict[str, Any], *, profile: str | None = None) -> None:
+        validate_grant_against_profile(
+            dict(grant),
+            profile=profile,  # type: ignore[arg-type]
+        )

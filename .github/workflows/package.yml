@@ -1,0 +1,46 @@
+name: Package release
+
+on:
+  push:
+    branches: ["release/**", "main", "master"]
+  pull_request:
+    branches: ["release/**"]
+  workflow_dispatch:
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Set up Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: "3.12"
+      - name: Install build tooling
+        run: |
+          python -m pip install --upgrade pip setuptools wheel build twine
+          python -m pip install -e "./scientific-authorization-contracts"
+          python -m pip install -e ".[dev]"
+      - name: Clean-venv wheel + signed release workflow
+        run: python scripts/check_clean_venv_imports.py
+      - name: Fail-closed dependency audit (release branches)
+        if: startsWith(github.ref, 'refs/heads/release/') || startsWith(github.base_ref, 'release/')
+        run: |
+          python -m pip install pip-audit
+          pip-audit --strict
+
+  # Mirror ci.sh contract install order for the live-ecosystem job consumers.
+  contracts-first-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Set up Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: "3.12"
+      - name: Install contracts then SCOPE
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "./scientific-authorization-contracts"
+          python -m pip install -e ".[dev]"
+          python -c "from scientific_authorization_contracts import authorization_schema_provenance; from scope import ScopeEngine; print(authorization_schema_provenance()['contracts_package_version'], ScopeEngine)"

@@ -141,6 +141,8 @@ def test_akta_review_production_requires_signing_key(tmp_path, monkeypatch):
         "signing-key" in message
         or "signed decision" in message
         or "approved_authorization_envelope" in message
+        or "authorization manifest" in message
+        or "manifest" in message
     )
     assert not (out_dir / "scope_grant.json").exists()
 
@@ -150,6 +152,8 @@ def test_akta_review_production_with_signing_key(tmp_path, monkeypatch):
     import shutil
     import yaml
 
+    from tests.manifest_helpers import install_signed_manifest
+
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
     key = tmp_path / "reviewer.pem"
     pub = tmp_path / "reviewer.pub"
@@ -157,6 +161,9 @@ def test_akta_review_production_with_signing_key(tmp_path, monkeypatch):
 
     policy_dir = tmp_path / "policy"
     shutil.copytree(ROOT / "policy", policy_dir)
+    manifest_path, _mkey, mpub, _signed = install_signed_manifest(policy_dir, tmp_path)
+    monkeypatch.setenv("SCOPE_AUTHORIZATION_MANIFEST_PATH", str(manifest_path))
+    monkeypatch.setenv("SCOPE_AUTHORIZATION_MANIFEST_PUBLIC_KEY", str(mpub))
     reviewer = json.loads((EX / "reviewer_protocol_owner.json").read_text(encoding="utf-8"))
     signer = Ed25519Signer(key)
     registry = {
@@ -173,6 +180,12 @@ def test_akta_review_production_with_signing_key(tmp_path, monkeypatch):
     (policy_dir / "reviewer_key_registry.yaml").write_text(
         yaml.safe_dump(registry), encoding="utf-8"
     )
+    # Registry change alters manifest hash — rebuild after registry write.
+    manifest_path, _mkey, mpub, _signed = install_signed_manifest(
+        policy_dir, tmp_path / "manifest2"
+    )
+    monkeypatch.setenv("SCOPE_AUTHORIZATION_MANIFEST_PATH", str(manifest_path))
+    monkeypatch.setenv("SCOPE_AUTHORIZATION_MANIFEST_PUBLIC_KEY", str(mpub))
 
     out_dir = tmp_path / "out"
     runner = CliRunner()

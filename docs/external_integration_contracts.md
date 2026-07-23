@@ -228,13 +228,21 @@ Partner repositories are referenced via environment variables (never committed):
 
 | Variable | Required for | Example |
 |----------|--------------|---------|
-| `AKTA_REPO_PATH` | AKTA-side tooling / optional CI | `/opt/akta` |
+| `AKTA_REPO_PATH` | AKTA live contract / institutional CI | `/opt/akta` |
 | `PF_CORE_REPO_PATH` | PF live validation + violation loop | `/opt/pf-core` |
 | `PCS_CORE_REPO_PATH` | PCS live validation | `/opt/pcs-core` |
+| `AKTA_REPO` / `AKTA_REPO_CLONE_URL` | GitHub Actions clone URL org var | `https://github.com/org/akta.git` |
+| `PF_CORE_REPO` / `PF_CORE_REPO_CLONE_URL` | GitHub Actions clone URL org var | `https://github.com/org/pf-core.git` |
+| `PCS_CORE_REPO` / `PCS_CORE_REPO_CLONE_URL` | GitHub Actions clone URL org var | `https://github.com/org/pcs-core.git` |
+| `SCOPE_LEDGER_DATABASE_URL` / `SCOPE_POSTGRES_URL` | Institutional Postgres ledger + CI | `postgresql://scope:scope@localhost/scope` |
+| `SCOPE_REQUIRE_LIVE_CONTRACTS` | Fail-closed sibling repos in CI | `true` |
+| `SCOPE_REQUIRE_LIVE_POSTGRES` | Fail-closed live Postgres tests | `true` (set by `--institutional`) |
 | `SCOPE_REST_URL` | REST demo (`scripts/akta_rest_review.py`) | `http://127.0.0.1:8765` |
-| `SCOPE_API_KEY` | Authenticated REST | (institutional secret) |
+| `SCOPE_API_KEY` | Dev/legacy REST bearer (not production IdP) | (secret) |
 | `VSA_API_URL` | Scheduled VSA re-fetch | `https://vsa.example/api` |
 | `VSA_API_TOKEN` | VSA bearer auth | (institutional secret) |
+
+Helper: `scripts/clone_sibling_contracts.sh` / `.ps1` and `docs/env.institutional.example`.
 
 One-command ecosystem demo: [ecosystem_demo.md](ecosystem_demo.md).
 
@@ -248,5 +256,6 @@ These integrations require live services or repositories not present in this rep
 - **PF-Core**: runtime obligation enforcement at tool invocation (`pf-core-v0.5`)
 - **PCS**: release pipeline ingestion and institutional signing workflows (`pcs-v0.5`)
 - **VSA**: live ScientificReport generation from validation pipelines
+- **PostgreSQL**: institutional transactional ledger (CI job `institutional` uses a service container)
 
-Local adapters validate shapes and hashes by default. Cross-repo end-to-end tests run when env paths are configured (`tests/test_live_contracts.py`, optional CI job `live-ecosystem`).
+Local adapters validate shapes and hashes by default. Cross-repo end-to-end tests run when env paths are configured (`tests/test_live_contracts.py`, CI jobs `institutional` / `live-ecosystem`).

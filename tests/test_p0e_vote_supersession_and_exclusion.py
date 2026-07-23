@@ -48,23 +48,59 @@ def _engine_with_reviewers(
     reviewers: dict[str, tuple[Path, Path]],
     *,
     status_by_id: dict[str, str] | None = None,
+    roles_by_id: dict[str, list[str]] | None = None,
+    tenant_id: str | None = None,
 ) -> ScopeEngine:
     policy_dir = tmp_path / "policy"
     shutil.copytree(POLICY, policy_dir)
     registry: dict = {"version": "test-registry-v1", "reviewers": {}}
     status_by_id = status_by_id or {}
+    roles_by_id = roles_by_id or {}
+    members: dict = {}
     for rid, (key, pub) in reviewers.items():
         signer = Ed25519Signer(key)
-        registry["reviewers"][rid] = {
+        entry = {
             "public_key_ref": signer.public_key_ref(),
             "public_key_file": str(pub),
             "status": status_by_id.get(rid, "active"),
             "identity_assurance_floor": "IAL3",
         }
+        if tenant_id:
+            entry["tenant_id"] = tenant_id
+        registry["reviewers"][rid] = entry
+        # Default institutional role: protocol_owner unless overridden.
+        members[rid] = {"roles": roles_by_id.get(rid) or ["protocol_owner"]}
     (policy_dir / "reviewer_key_registry.yaml").write_text(
         yaml.safe_dump(registry), encoding="utf-8"
     )
-    return ScopeEngine.from_policy_dir(policy_dir)
+    org_rbac = {
+        "version": "scope-core-v1.0",
+        "org_units": {
+            "test_lab": {
+                "tenant_id": tenant_id or "default",
+                "members": members,
+            }
+        },
+        "delegations": [],
+        "role_permissions": {
+            role: {"can_submit_decisions": True, "can_vote_in_session": True}
+            for role in sorted({r for roles in members.values() for r in roles["roles"]})
+        },
+    }
+    (policy_dir / "org_rbac.yaml").write_text(yaml.safe_dump(org_rbac), encoding="utf-8")
+    from tests.manifest_helpers import install_signed_manifest
+
+    manifest_path, _mkey, mpub, _signed = install_signed_manifest(
+        policy_dir, tmp_path
+    )
+    return ScopeEngine.from_policy_dir(
+        policy_dir,
+        tenant_id=tenant_id,
+        require_production_deps=False,
+        stored_manifest_path=manifest_path,
+        manifest_public_key_path=mpub,
+        require_manifest_signature=True,
+    )
 
 
 def test_superseded_vote_excluded_from_active_and_resolve():
@@ -159,6 +195,10 @@ def test_revoked_key_vote_excluded_prevents_a6_quorum(tmp_path, monkeypatch):
     engine = _engine_with_reviewers(
         tmp_path,
         {"ds1": (ds_key, ds_pub), "po1": (po_key, po_pub)},
+        roles_by_id={
+            "ds1": ["domain_scientist"],
+            "po1": ["protocol_owner"],
+        },
     )
     packet = _a6_packet(engine)
     session = engine.create_review_session(packet)
@@ -199,7 +239,7 @@ def test_revoked_key_vote_excluded_prevents_a6_quorum(tmp_path, monkeypatch):
     registry = yaml.safe_load(registry_path.read_text(encoding="utf-8"))
     registry["reviewers"]["ds1"]["status"] = "revoked"
     registry_path.write_text(yaml.safe_dump(registry), encoding="utf-8")
-    engine = ScopeEngine.from_policy_dir(engine.policy.policy_dir)
+    engine = ScopeEngine.from_policy_dir(engine.policy.policy_dir, require_production_deps=False, require_manifest_signature=False)
 
     with pytest.raises(GrantValidationError, match="(missing roles|Quorum not met|excluded)"):
         engine.issue_grant_from_session(

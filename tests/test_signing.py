@@ -43,8 +43,11 @@ def test_sign_and_verify_grant(tmp_path):
         {"type": "approve_narrower_scope", "approved_scope": "protocol_draft", "rationale": "ok"},
     )
     grant = engine.issue_grant(packet, decision)
+    from scope.grant_finalizer import thaw_grant
+
     signer = Ed25519Signer(key)
-    signed = engine.sign_grant(grant, signer)
+    with pytest.warns(DeprecationWarning, match="sign_grant is deprecated"):
+        signed = engine.sign_grant(thaw_grant(grant), signer)
     assert signed["grant_signature"]
     assert engine.verify_grant(signed, signer)
 
@@ -67,17 +70,32 @@ def test_tamper_detection(tmp_path):
     assert not engine.verify_decision(signed, signer)
 
 
-def test_production_mode_unsigned_submit_ok_grant_blocked(monkeypatch):
+def test_production_mode_unsigned_submit_ok_grant_blocked(monkeypatch, tmp_path):
     """Unsigned submit allowed; grant issue blocked until signed.
 
     Production forbids approved_scope-only approvals, so the decision must
     carry an approved_authorization_envelope while remaining unsigned.
+    Production also requires a signed authorization manifest on the engine.
     """
+    import shutil
+
     from scope.errors import GrantValidationError
     from scope.scopes import envelope_for_scope
+    from scope.sqlite_ledger import SqliteScopeLedger
+    from tests.manifest_helpers import install_signed_manifest
 
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
-    engine = ScopeEngine.from_policy_dir(ROOT / "policy")
+    policy_dir = tmp_path / "policy"
+    shutil.copytree(ROOT / "policy", policy_dir)
+    out, _key, pub, _signed = install_signed_manifest(policy_dir, tmp_path)
+    engine = ScopeEngine.from_policy_dir(
+        policy_dir,
+        ledger=SqliteScopeLedger(tmp_path / "led.sqlite"),
+        stored_manifest_path=out,
+        manifest_public_key_path=pub,
+        require_manifest_signature=True,
+        require_production_deps=False,
+    )
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     envelope = envelope_for_scope("protocol_draft", engine.policy).to_dict()
     decision = engine.submit_decision(
@@ -101,6 +119,7 @@ def test_pcs_export_includes_signatures(tmp_path):
     Ed25519Signer.generate_keypair(key, pub)
 
     from adapters.pcs.export_artifact import export_pcs_artifact
+    from scope.grant_finalizer import thaw_grant
 
     engine = ScopeEngine.from_policy_dir(ROOT / "policy")
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
@@ -111,8 +130,10 @@ def test_pcs_export_includes_signatures(tmp_path):
     )
     signer = Ed25519Signer(key)
     signed_dec = engine.sign_decision(decision, signer)
-    grant = engine.issue_grant(packet, signed_dec)
-    signed_grant = engine.sign_grant(grant, signer)
+    # Unsigned decision path for grant; then admin re-sign (deprecated) for export fixture.
+    grant = thaw_grant(engine.issue_grant(packet, decision))
+    with pytest.warns(DeprecationWarning, match="sign_grant is deprecated"):
+        signed_grant = engine.sign_grant(grant, signer)
     out = export_pcs_artifact(packet, signed_dec, signed_grant, tmp_path / "pcs")
     import json
 

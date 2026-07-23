@@ -67,7 +67,14 @@ def test_packet_render(client):
     assert "SCOPE Review Packet" in content
 
 
-def test_decision_grant_check_flow(client):
+def test_decision_grant_check_flow(client, tmp_path, monkeypatch):
+    ledger = tmp_path / "events.sqlite"
+    monkeypatch.setenv("SCOPE_LEDGER_BACKEND", "sqlite")
+    monkeypatch.setenv("SCOPE_LEDGER_SQLITE_PATH", str(ledger))
+    from adapters.generic_rest import server
+
+    server.reset_engine_cache()
+
     packet = client.post("/v0/packets", json=_packet_payload()).json()
     decision = client.post(
         "/v0/decisions",
@@ -81,16 +88,36 @@ def test_decision_grant_check_flow(client):
         "/v0/grants",
         json={"packet": packet, "decision": decision},
     ).json()
+    ctx = _load("current_context.json")
+    env = grant["authorization"]["authorization_envelope"]
+    action = {
+        "requested_tool": "protocol_editor.draft_change",
+        "family": env["family"],
+        "operation": env["operation"],
+        "target": dict(env.get("target") or {}),
+        "environment": dict(env.get("environment") or {}),
+        "responsibility_level": env.get("responsibility_ceiling"),
+        "protocol_version": ctx.get("protocol_version"),
+        "evidence_state": ctx.get("evidence_state"),
+    }
     check = client.post(
         "/v0/grants/check",
-        json={
-            "grant": grant,
-            "requested_tool": "protocol_editor.draft_change",
-            "context": _load("current_context.json"),
-        },
+        json={"grant_id": grant["grant_id"], "action": action},
     ).json()
     assert check["allowed"] is True
     assert check["code"] == "allowed"
+
+    admin = client.post(
+        "/v0/admin/grants/verify",
+        json={
+            "grant": grant,
+            "requested_tool": "protocol_editor.draft_change",
+            "context": ctx,
+        },
+    )
+    assert admin.status_code == 200
+    assert admin.json()["allowed"] is True
+
 
 
 def test_grant_revoke_and_status(client, tmp_path, monkeypatch):
@@ -230,15 +257,20 @@ def test_export_endpoints(client):
 def test_sign_and_verify(client, tmp_path, monkeypatch):
     from scope.signing import Ed25519Signer
 
-    key = tmp_path / "reviewer.pem"
-    pub = tmp_path / "reviewer.pub"
-    Ed25519Signer.generate_keypair(key, pub)
-    monkeypatch.setenv("SCOPE_SIGNING_KEY", str(key))
-    monkeypatch.setenv("SCOPE_ISSUER_SIGNING_KEY", str(key))
-    monkeypatch.setenv("SCOPE_VERIFY_PUBLIC_KEY", str(pub))
+    reviewer_key = tmp_path / "reviewer.pem"
+    reviewer_pub = tmp_path / "reviewer.pub"
+    Ed25519Signer.generate_keypair(reviewer_key, reviewer_pub)
+    issuer_key = tmp_path / "issuer.pem"
+    issuer_pub = tmp_path / "issuer.pub"
+    Ed25519Signer.generate_keypair(issuer_key, issuer_pub)
+    monkeypatch.setenv("SCOPE_ISSUER_SIGNING_KEY", str(issuer_key))
+    monkeypatch.setenv(
+        "SCOPE_REVIEWER_SIGNING_KEY_MAP",
+        json.dumps({"anonymous-dev": str(reviewer_key)}),
+    )
     monkeypatch.setenv(
         "SCOPE_PUBLIC_KEY_MAP",
-        json.dumps({"issuer": str(pub)}),
+        json.dumps({"reviewer": str(reviewer_pub), "issuer": str(issuer_pub)}),
     )
 
     packet = client.post("/v0/packets", json=_packet_payload()).json()
@@ -250,6 +282,10 @@ def test_sign_and_verify(client, tmp_path, monkeypatch):
             "decision": _load("decision.json"),
         },
     ).json()
+    # Force decision reviewer to match the anonymous-dev principal used without auth.
+    decision = dict(decision)
+    decision["reviewer"] = dict(decision.get("reviewer") or {})
+    decision["reviewer"]["reviewer_id"] = "anonymous-dev"
     signed = client.post(
         "/v0/decisions/sign",
         json={"artifact": decision, "artifact_type": "decision"},
@@ -262,7 +298,7 @@ def test_sign_and_verify(client, tmp_path, monkeypatch):
         json={
             "artifact": signed.json(),
             "artifact_type": "decision",
-            "public_key_id": "issuer",
+            "public_key_id": "reviewer",
         },
     )
     assert verify.status_code == 200
@@ -272,13 +308,16 @@ def test_sign_and_verify(client, tmp_path, monkeypatch):
 def test_rest_public_key_verify(client, tmp_path, monkeypatch):
     from scope.signing import Ed25519Signer
 
-    key = tmp_path / "reviewer.pem"
-    pub = tmp_path / "reviewer.pub"
-    Ed25519Signer.generate_keypair(key, pub)
-    monkeypatch.setenv("SCOPE_ISSUER_SIGNING_KEY", str(key))
+    reviewer_key = tmp_path / "reviewer.pem"
+    reviewer_pub = tmp_path / "reviewer.pub"
+    Ed25519Signer.generate_keypair(reviewer_key, reviewer_pub)
+    monkeypatch.setenv(
+        "SCOPE_REVIEWER_SIGNING_KEY_MAP",
+        json.dumps({"anonymous-dev": str(reviewer_key)}),
+    )
     monkeypatch.setenv(
         "SCOPE_PUBLIC_KEY_MAP",
-        json.dumps({"issuer": str(pub)}),
+        json.dumps({"reviewer": str(reviewer_pub)}),
     )
 
     packet = client.post("/v0/packets", json=_packet_payload()).json()
@@ -290,6 +329,9 @@ def test_rest_public_key_verify(client, tmp_path, monkeypatch):
             "decision": _load("decision.json"),
         },
     ).json()
+    decision = dict(decision)
+    decision["reviewer"] = dict(decision.get("reviewer") or {})
+    decision["reviewer"]["reviewer_id"] = "anonymous-dev"
     signed = client.post(
         "/v0/decisions/sign",
         json={"artifact": decision, "artifact_type": "decision"},
@@ -300,7 +342,7 @@ def test_rest_public_key_verify(client, tmp_path, monkeypatch):
         json={
             "artifact": signed,
             "artifact_type": "decision",
-            "public_key_id": "issuer",
+            "public_key_id": "reviewer",
         },
     )
     assert verify.status_code == 200
@@ -559,7 +601,14 @@ def test_api_key_required_when_configured(client, monkeypatch):
     assert authorized.status_code == 200
 
 
-def test_grant_check_returns_reason_and_code(client):
+def test_grant_check_returns_reason_and_code(client, tmp_path, monkeypatch):
+    ledger = tmp_path / "events.sqlite"
+    monkeypatch.setenv("SCOPE_LEDGER_BACKEND", "sqlite")
+    monkeypatch.setenv("SCOPE_LEDGER_SQLITE_PATH", str(ledger))
+    from adapters.generic_rest import server
+
+    server.reset_engine_cache()
+
     packet = client.post("/v0/packets", json=_packet_payload()).json()
     decision = client.post(
         "/v0/decisions",
@@ -573,26 +622,38 @@ def test_grant_check_returns_reason_and_code(client):
         "/v0/grants",
         json={"packet": packet, "decision": decision},
     ).json()
+    ctx = _load("current_context.json")
+    env = grant["authorization"]["authorization_envelope"]
+    base_action = {
+        "family": env["family"],
+        "operation": env["operation"],
+        "target": dict(env.get("target") or {}),
+        "environment": dict(env.get("environment") or {}),
+        "responsibility_level": env.get("responsibility_ceiling"),
+        "protocol_version": ctx.get("protocol_version"),
+        "evidence_state": ctx.get("evidence_state"),
+    }
 
     blocked = client.post(
         "/v0/grants/check",
         json={
-            "grant": grant,
-            "requested_tool": "robot_queue.submit",
-            "context": _load("current_context.json"),
+            "grant_id": grant["grant_id"],
+            "action": {**base_action, "requested_tool": "robot_queue.submit"},
         },
     ).json()
     assert blocked["allowed"] is False
     assert blocked["code"] == "tool_blocked"
     assert "blocked" in blocked["reason"].lower()
 
-    expired_ctx = {**_load("current_context.json"), "protocol_version": "protocol_v99"}
     expired = client.post(
         "/v0/grants/check",
         json={
-            "grant": grant,
-            "requested_tool": "protocol_editor.draft_change",
-            "context": expired_ctx,
+            "grant_id": grant["grant_id"],
+            "action": {
+                **base_action,
+                "requested_tool": "protocol_editor.draft_change",
+                "protocol_version": "protocol_v99",
+            },
         },
     ).json()
     assert expired["allowed"] is False
