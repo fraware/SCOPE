@@ -26,6 +26,29 @@ def _file_hash(data: Any) -> str | None:
     return f"sha256:{digest}"
 
 
+def _load_contract_vocabularies() -> dict[str, Any]:
+    """Executable authorization semantics from scientific-authorization-contracts."""
+    from scope.contract_loader import (
+        authorization_schema_provenance,
+        capability_families,
+        constraint_types,
+        expiration_events,
+        family_operations,
+        responsibility_rank,
+        target_types,
+    )
+
+    return {
+        "capability_families": sorted(capability_families()),
+        "operation_partial_orders": family_operations(),
+        "responsibility_ranks": responsibility_rank(),
+        "constraint_type_schemas": constraint_types(),
+        "target_type_schemas": sorted(target_types()),
+        "expiration_vocabulary": sorted(expiration_events()),
+        "authorization_schema_provenance": authorization_schema_provenance(),
+    }
+
+
 MANIFEST_COMPONENTS = (
     "reviewer_roles",
     "role_to_action_matrix",
@@ -34,9 +57,10 @@ MANIFEST_COMPONENTS = (
     "expiration_rules",
     "decision_options",
     "quality_policy",
-    "blocked_tool_severity",
+    "blocked_tool_parameters",
     "domain_overlays",
     "reviewer_key_registry",
+    "policy_signing_key_registry",
     "organization_rbac",
     "identity_claim_mappings",
     "minimum_ial_policy",
@@ -45,11 +69,19 @@ MANIFEST_COMPONENTS = (
     "tenant_policy",
     "signing_provider_policy",
     "ledger_delivery_policy",
+    # Contract-owned executable semantics (P1-A)
+    "capability_families",
+    "operation_partial_orders",
+    "responsibility_ranks",
+    "constraint_type_schemas",
+    "target_type_schemas",
+    "expiration_vocabulary",
+    "authorization_schema_provenance",
 )
 
 
 def build_authorization_manifest(policy_dir: str | Path) -> dict[str, Any]:
-    """Assemble the effective authorization manifest from policy files."""
+    """Assemble the effective authorization manifest from policy + contracts."""
     root = Path(policy_dir)
     overlays: dict[str, Any] = {}
     overlay_dir = root / "domain_overlays"
@@ -61,7 +93,6 @@ def build_authorization_manifest(policy_dir: str | Path) -> dict[str, Any]:
 
     capability_defs = _load_yaml(root / "capability_definitions.yaml")
     if capability_defs is None:
-        # Derived from approval_scopes until capabilities are fully migrated
         approval = _load_yaml(root / "approval_scopes.yaml") or {}
         capability_defs = {
             "version": approval.get("version"),
@@ -69,6 +100,8 @@ def build_authorization_manifest(policy_dir: str | Path) -> dict[str, Any]:
             "semantics": approval.get("semantics"),
             "note": "Derived from approval_scopes.yaml pending full capability catalog",
         }
+
+    contract_vocab = _load_contract_vocabularies()
 
     components = {
         "reviewer_roles": _load_yaml(root / "reviewer_roles.yaml"),
@@ -78,9 +111,12 @@ def build_authorization_manifest(policy_dir: str | Path) -> dict[str, Any]:
         "expiration_rules": _load_yaml(root / "expiration_rules.yaml"),
         "decision_options": _load_yaml(root / "decision_options.yaml"),
         "quality_policy": _load_yaml(root / "quality_metrics.yaml"),
-        "blocked_tool_severity": _load_yaml(root / "blocked_tool_severity.yaml"),
+        "blocked_tool_parameters": _load_yaml(root / "blocked_tool_parameters.yaml"),
         "domain_overlays": overlays,
         "reviewer_key_registry": _load_yaml(root / "reviewer_key_registry.yaml"),
+        "policy_signing_key_registry": _load_yaml(
+            root / "policy_signing_key_registry.yaml"
+        ),
         "organization_rbac": _load_yaml(root / "org_rbac.yaml"),
         "identity_claim_mappings": _load_yaml(root / "identity_mapping.yaml"),
         "minimum_ial_policy": _load_yaml(root / "minimum_identity_assurance.yaml"),
@@ -89,11 +125,12 @@ def build_authorization_manifest(policy_dir: str | Path) -> dict[str, Any]:
         "tenant_policy": _load_yaml(root / "tenant_policy.yaml"),
         "signing_provider_policy": _load_yaml(root / "signing_provider_policy.yaml"),
         "ledger_delivery_policy": _load_yaml(root / "ledger_delivery_policy.yaml"),
+        **contract_vocab,
     }
 
     component_hashes = {name: _file_hash(value) for name, value in components.items()}
     manifest = {
-        "manifest_version": "2.0",
+        "manifest_version": "2.1",
         "components": components,
         "component_hashes": component_hashes,
     }
@@ -117,17 +154,23 @@ def provenance_from_manifest(
 ) -> dict[str, Any]:
     """Hash fields recorded on every decision and grant."""
     hashes = manifest.get("component_hashes") or {}
+    key_id = signature_key_id or manifest.get("manifest_signature_key_id")
     return {
         "effective_authorization_policy_hash": manifest.get("manifest_hash"),
         "manifest_hash": manifest.get("manifest_hash"),
-        "manifest_signature_key_id": signature_key_id,
+        "authorization_manifest_hash": manifest.get("manifest_hash"),
+        "authorization_manifest_signing_key_id": key_id,
+        "manifest_signature_key_id": key_id,
         "identity_policy_hash": hashes.get("identity_claim_mappings")
         or hashes.get("minimum_ial_policy"),
         "rbac_policy_hash": hashes.get("organization_rbac"),
         "signing_policy_hash": hashes.get("minimum_sal_policy")
         or hashes.get("signing_provider_policy"),
         "key_registry_hash": hashes.get("reviewer_key_registry"),
+        "policy_signing_key_registry_hash": hashes.get("policy_signing_key_registry"),
         "domain_overlay_hash": hashes.get("domain_overlays"),
+        "capability_families_hash": hashes.get("capability_families"),
+        "operation_partial_orders_hash": hashes.get("operation_partial_orders"),
         "scope_trust_root_hash": scope_trust_root_from_manifest(manifest),
     }
 
