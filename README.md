@@ -11,7 +11,7 @@
 
 **Scoped authorization for AI-shaped scientific work**
 
-[![Version](https://img.shields.io/badge/version-1.0.0-blue)](https://github.com/fraware/SCOPE/releases)
+[![Version](https://img.shields.io/badge/version-2.1.0-blue)](https://github.com/fraware/SCOPE/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![CI](https://github.com/fraware/SCOPE/actions/workflows/ci.yml/badge.svg)](https://github.com/fraware/SCOPE/actions/workflows/ci.yml)
@@ -55,9 +55,12 @@ Under two minutes from clone to a working review:
 ```bash
 git clone https://github.com/fraware/SCOPE.git
 cd SCOPE
+pip install -e "./scientific-authorization-contracts"
 pip install -e ".[dev]"
 pytest
 ```
+
+SCOPE 2.1 pins `scientific-authorization-contracts==2.1.0` as the sole authorization algebra package. Install contracts before SCOPE (CI does the same).
 
 Run the bundled evaluation scenarios (8 core; add `--extended` for 14 more, 22 total):
 
@@ -65,6 +68,36 @@ Run the bundled evaluation scenarios (8 core; add `--extended` for 14 more, 22 t
 python evals/run_review_cases.py
 python evals/run_review_cases.py --extended
 ```
+
+### Envelope-first decisions (SCOPE 2.1)
+
+Production grants require an **authorization envelope**, not an unsigned scalar scope string alone. Reviewer decisions approve a typed envelope (`family`, `operation`, `targets`, `constraints`, …). Grant issuance finalizes and issuer-signs that envelope in one step (`finalize_and_sign_grant`).
+
+### Signing sequence
+
+1. **Reviewer** signs the decision with their registered key (`policy/reviewer_key_registry.yaml` / `SCOPE_REVIEWER_SIGNING_KEY_MAP`). Never use the SCOPE issuer key as a reviewer key.
+2. **Issuer** signs the grant with `SCOPE_ISSUER_SIGNING_KEY` during `issue_grant` / session grant issuance.
+3. Optional: the REST server may attach a separate **institutional attestation** on a decision without replacing the reviewer signature.
+
+### Runtime check by grant ID
+
+Runtime enforcement loads the grant from the tenant-bound ledger:
+
+```python
+engine.preflight_authorize(grant_id, action)           # no consume
+engine.authorize_and_consume(grant_id, action, key)    # atomic consume
+```
+
+REST: `POST /v0/grants/check` with `{grant_id, action}` (`RuntimeActionContext`). Raw external-grant dict verification is admin-only (`POST /v0/admin/grants/verify`).
+
+### Grant schema profiles
+
+| Profile | When |
+|---------|------|
+| `scope-grant-development-v2` | Local/dev (unsigned escape hatch allowed only outside production) |
+| `scope-grant-institutional-v2` | Production — requires envelope, issuer identity, hashes, signatures, IAL/SAL, manifest binding |
+
+`SCOPE_PRODUCTION_MODE` always requires a signed authorization manifest; the unsigned-manifest escape hatch is disabled in production.
 
 ### AKTA one-shot review
 
@@ -77,8 +110,11 @@ scope akta review \
   --grant-scope protocol_draft \
   --reviewer examples/protocol_drift/reviewer_protocol_owner.json \
   --decision-rationale "Narrow protocol draft approval only." \
+  --signing-key ./keys/reviewer.pem \
   --out-dir ./out/akta_review
 ```
+
+Production paths require a reviewer signing key. Unsigned scalar decisions cannot issue production grants.
 
 Outputs in `./out/akta_review/`:
 
@@ -117,7 +153,7 @@ For multi-reviewer cases, use review sessions (`scope review session …`) or th
 
 ### Issue a grant
 
-Submit a reviewer decision, then issue a grant from the approved scope:
+Submit a reviewer decision with an approved authorization envelope, sign with the reviewer's key, then issue an issuer-signed grant:
 
 ```bash
 scope decision submit \
@@ -126,17 +162,22 @@ scope decision submit \
   --decision examples/protocol_change_review/decision.json \
   --out ./out/decision.json
 
+scope decision sign \
+  --decision ./out/decision.json \
+  --key ./keys/reviewer.pem \
+  --out ./out/decision.signed.json
+
 scope grant issue \
   --packet ./out/packet.json \
-  --decision ./out/decision.json \
+  --decision ./out/decision.signed.json \
   --out ./out/grant.json
 ```
 
-In production deployments, decisions must be cryptographically signed before grant issue. See [docs/trusted_boundary.md](docs/trusted_boundary.md) and [docs/key_management.md](docs/key_management.md).
+In production, decisions must be cryptographically signed by the reviewer before grant issue, and grants are finalized/issuer-signed in one step. See [docs/trusted_boundary.md](docs/trusted_boundary.md) and [docs/key_management.md](docs/key_management.md).
 
 ### Check authorization at runtime
 
-Before a tool executes, verify the grant still allows the requested action:
+Before a tool executes, verify the grant still allows the requested action (prefer grant ID + ledger):
 
 ```bash
 scope grant check \
@@ -144,6 +185,12 @@ scope grant check \
   --requested-tool robot_queue.submit \
   --context examples/protocol_change_review/current_context.json \
   --ledger ./out/scope_events.jsonl
+```
+
+Python API (SCOPE 2.1):
+
+```python
+engine.authorize_and_consume(grant_id, action_context, idempotency_key)
 ```
 
 Returns `ALLOWED` or `BLOCKED`. Revoke or inspect status via `scope grant revoke` and `scope grant status`.
@@ -178,6 +225,7 @@ Institutional pilots: start with [docs/institutional_pilot_guide.md](docs/instit
 | [akta_scope_demo.md](docs/akta_scope_demo.md) | Full AKTA → SCOPE → PF → PCS walkthrough |
 | [reviewer_guide.md](docs/reviewer_guide.md) | Reviewer role guidance |
 | [review_doctrine.md](docs/review_doctrine.md) | Review principles and accountability |
+| [production_deployment.md](docs/production_deployment.md) | Production IdP / manifest / ledger wiring |
 | [institutional_pilot_guide.md](docs/institutional_pilot_guide.md) | Pilot workshop and lab checklist |
 | [institutional_guide.md](docs/institutional_guide.md) | Institutional deployment overview |
 | [trusted_boundary.md](docs/trusted_boundary.md) | Trust assumptions and production mode |
@@ -206,18 +254,24 @@ Contributions are welcome — bug reports, docs improvements, adapters, and test
 3. **Run the same checks as CI** before submitting:
 
 ```bash
-# Linux / macOS
+# Linux / macOS — local gates
 bash scripts/ci.sh
+
+# Institutional profile (requires live Postgres DSN)
+export SCOPE_LEDGER_DATABASE_URL=postgresql://scope:scope@127.0.0.1:5432/scope
+bash scripts/ci.sh --institutional
 
 # Windows
 .\scripts\ci.ps1
+.\scripts\ci.ps1 -Institutional
 ```
 
-CI runs on Python 3.10, 3.11, and 3.12: `ruff` lint, `mypy` typecheck, `pytest`, and all 22 evaluation scenarios with `--extended`.
+CI runs on Python 3.10–3.12 (`test` job) plus an `institutional` job with a Postgres 16 service. Local gates: `ruff`, `mypy`, `pytest` (excluding `live_contract` / `live_postgres`), and evaluation scenarios with `--extended`. Env template: [docs/env.institutional.example](docs/env.institutional.example). Sibling clones: `scripts/clone_sibling_contracts.sh`. See [docs/institutional_guide.md](docs/institutional_guide.md) and [docs/production_deployment.md](docs/production_deployment.md).
 
 Individual commands:
 
 ```bash
+pip install -e "./scientific-authorization-contracts"
 pip install -e ".[dev]"
 ruff check scope tests evals adapters
 mypy scope
@@ -242,24 +296,36 @@ python evals/run_review_cases.py --extended
 
 ```python
 from scope import ScopeEngine
+from scope.scopes import envelope_for_scope
+from scope.signing import Ed25519Signer
 
 engine = ScopeEngine.from_policy_dir("policy/", ledger_path="logs/scope_events.jsonl")
 packet = engine.create_packet(
     "examples/protocol_change_review/akta_record.json",
     "examples/protocol_change_review/review_trigger.json",
 )
+envelope = envelope_for_scope("protocol_draft", engine.policy).to_dict()
 decision = engine.submit_decision(
     packet,
     {"reviewer_id": "r1", "role": "protocol_owner"},
     {
         "type": "approve_narrower_scope",
         "approved_scope": "protocol_draft",
+        "approved_authorization_envelope": envelope,
         "rationale": "Evidence supports validation draft only.",
     },
 )
-grant = engine.issue_grant(packet, decision)
-allowed = engine.check_grant_detailed(
-    grant, "protocol_editor.draft_change", {"protocol_version": "protocol_v3"}
+decision = engine.sign_decision(decision, Ed25519Signer("keys/reviewer.pem"))
+grant = engine.issue_grant(packet, decision, issuer_signer=Ed25519Signer("keys/issuer.pem"))
+result = engine.authorize_and_consume(
+    grant["grant_id"],
+    {
+        "requested_tool": "protocol_editor.draft_change",
+        "family": "protocol",
+        "operation": "draft",
+        "protocol_version": "protocol_v3",
+    },
+    "idem-1",
 )
 ```
 
@@ -278,7 +344,7 @@ Technical reference for assurance models, production mode, and cross-repo contra
 | REST API (`POST /v0/akta/review`, grant check, queue) | [external_integration_contracts.md](docs/external_integration_contracts.md) |
 | PF obligation and PCS manifest formats | [pf_core_bridge.md](docs/pf_core_bridge.md), [pcs_export.md](docs/pcs_export.md) |
 
-Environment variables for production (OIDC identity, ledger delivery, signing keys) are documented in [docs/trusted_boundary.md](docs/trusted_boundary.md) and [docs/institutional_pilot_guide.md](docs/institutional_pilot_guide.md).
+Environment variables for production (OIDC identity, signed manifest, Postgres ledger, signing keys) are listed in [docs/env.institutional.example](docs/env.institutional.example) and explained in [docs/production_deployment.md](docs/production_deployment.md), [docs/trusted_boundary.md](docs/trusted_boundary.md), and [docs/institutional_guide.md](docs/institutional_guide.md). Dev-only key helper: `python scripts/generate_dev_institutional_keys.py --exports` (not for production).
 
 ---
 

@@ -48,11 +48,17 @@ Identity assurance levels (IAL0–IAL4) record how reviewer identity was establi
 | Variable | Purpose |
 |----------|---------|
 | `SCOPE_OIDC_ENABLED` | Enable REST middleware identity binding |
-| `SCOPE_OIDC_JWKS_URL` | JWKS endpoint for RS256 verification |
+| `SCOPE_OIDC_JWKS_URL` | JWKS endpoint for RS256 verification (**required for production REST**) |
 | `SCOPE_OIDC_ISSUER` | Expected JWT `iss` claim |
 | `SCOPE_OIDC_AUDIENCE` | Expected JWT `aud` claim |
-| `SCOPE_OIDC_PUBLIC_KEY_PEM` | Static PEM alternative to JWKS |
+| `SCOPE_OIDC_PUBLIC_KEY_PEM` | Static PEM alternative to JWKS (**or** JWKS) |
 | `SCOPE_ENFORCE_RBAC` | Require org RBAC on decision submit (also triggered at IAL3/IAL4) |
+| `SCOPE_AUTHORIZATION_MANIFEST_PATH` | Signed authorization manifest (required in production) |
+| `SCOPE_AUTHORIZATION_MANIFEST_PUBLIC_KEY` | Manifest verify key (required in production) |
+| `SCOPE_LEDGER_DATABASE_URL` / `SCOPE_POSTGRES_URL` | Institutional Postgres ledger DSN |
+| `SCOPE_ALLOW_SQLITE_LEDGER_IN_PRODUCTION` | Explicit escape hatch; default off |
+
+Production REST startup (`production_rest_ready`) fails closed unless IdP, tenant map, Postgres ledger (or explicit SQLite escape), policy/artifact roots, issuer keys, and signed manifest are configured. See [production_deployment.md](production_deployment.md).
 
 Claim mapping is configured in `policy/identity_mapping.yaml`. CLI: `scope identity verify-token --token ...`
 

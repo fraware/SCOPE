@@ -4,6 +4,25 @@ SCOPE supports optional local binding between `reviewer_id` and Ed25519 public k
 
 See also [signing_assurance.md](signing_assurance.md) and [trusted_boundary.md](trusted_boundary.md).
 
+## Issuer and authorization-manifest keys (v2.1+)
+
+Production REST and engine startup require:
+
+| Variable | Purpose |
+|----------|---------|
+| `SCOPE_ISSUER_SIGNING_KEY` / `SCOPE_SIGNING_KEY` | Ed25519 issuer private PEM (signing) |
+| `SCOPE_ISSUER_PUBLIC_KEY` / `SCOPE_ISSUER_VERIFY_KEY` | Ed25519 issuer public PEM (verify) |
+| `SCOPE_AUTHORIZATION_MANIFEST_PATH` | Signed authorization manifest |
+| `SCOPE_AUTHORIZATION_MANIFEST_PUBLIC_KEY` | Manifest verify key (must match an active entry in `policy/policy_signing_key_registry.yaml`) |
+
+Dev-only helper (never production):
+
+```bash
+python scripts/generate_dev_institutional_keys.py --out-dir .scope/dev-keys --exports
+```
+
+See [env.institutional.example](env.institutional.example) and [production_deployment.md](production_deployment.md).
+
 ## Signing providers
 
 | Provider | CLI flag | SAL level | Description |
