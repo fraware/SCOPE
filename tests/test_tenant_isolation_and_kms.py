@@ -60,6 +60,8 @@ def test_postgres_rls_sql_present() -> None:
     assert "FORCE ROW LEVEL SECURITY" in SCHEMA_SQL
     assert "app.current_tenant" in SCHEMA_SQL
     assert "scope_ledger_tenant_isolation" in SCHEMA_SQL
+    assert "auth_artifacts" in SCHEMA_SQL
+    assert "scope_auth_artifacts_tenant_isolation" in SCHEMA_SQL
 
 
 def _registry_entry(key_id: str, *, status: str = "active") -> dict:

@@ -68,17 +68,24 @@ def test_tamper_detection(tmp_path):
 
 
 def test_production_mode_unsigned_submit_ok_grant_blocked(monkeypatch):
-    """v0.3: unsigned submit allowed; grant issue blocked until signed."""
+    """Unsigned submit allowed; grant issue blocked until signed.
+
+    Production forbids approved_scope-only approvals, so the decision must
+    carry an approved_authorization_envelope while remaining unsigned.
+    """
     from scope.errors import GrantValidationError
+    from scope.scopes import envelope_for_scope
 
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
     engine = ScopeEngine.from_policy_dir(ROOT / "policy")
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    envelope = envelope_for_scope("protocol_draft", engine.policy).to_dict()
     decision = engine.submit_decision(
         packet,
         {"reviewer_id": "r1", "role": "protocol_owner"},
         {
             "type": "approve_narrower_scope",
+            "approved_authorization_envelope": envelope,
             "approved_scope": "protocol_draft",
             "rationale": "ok",
         },

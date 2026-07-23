@@ -137,17 +137,42 @@ def test_akta_review_production_requires_signing_key(tmp_path, monkeypatch):
     )
     assert result.exit_code != 0
     message = str(result.exception or result.output).lower()
-    assert "signing-key" in message or "signed decision" in message
+    assert (
+        "signing-key" in message
+        or "signed decision" in message
+        or "approved_authorization_envelope" in message
+    )
     assert not (out_dir / "scope_grant.json").exists()
 
 
 def test_akta_review_production_with_signing_key(tmp_path, monkeypatch):
     from scope.signing import Ed25519Signer
+    import shutil
+    import yaml
 
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
     key = tmp_path / "reviewer.pem"
     pub = tmp_path / "reviewer.pub"
     Ed25519Signer.generate_keypair(key, pub)
+
+    policy_dir = tmp_path / "policy"
+    shutil.copytree(ROOT / "policy", policy_dir)
+    reviewer = json.loads((EX / "reviewer_protocol_owner.json").read_text(encoding="utf-8"))
+    signer = Ed25519Signer(key)
+    registry = {
+        "version": "test-registry-v1",
+        "reviewers": {
+            reviewer["reviewer_id"]: {
+                "public_key_ref": signer.public_key_ref(),
+                "public_key_file": str(pub),
+                "status": "active",
+                "identity_assurance_floor": "IAL3",
+            }
+        },
+    }
+    (policy_dir / "reviewer_key_registry.yaml").write_text(
+        yaml.safe_dump(registry), encoding="utf-8"
+    )
 
     out_dir = tmp_path / "out"
     runner = CliRunner()
@@ -171,10 +196,10 @@ def test_akta_review_production_with_signing_key(tmp_path, monkeypatch):
             "--out-dir",
             str(out_dir),
             "--policy",
-            str(ROOT / "policy"),
+            str(policy_dir),
         ],
     )
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, (result.output, result.exception)
 
     decision = json.loads((out_dir / "scope_decision.json").read_text(encoding="utf-8"))
     grant = json.loads((out_dir / "scope_grant.json").read_text(encoding="utf-8"))
