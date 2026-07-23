@@ -257,6 +257,8 @@ def verify_artifact_signature(
 ) -> bool:
     sig = artifact.get(signature_field)
     key_ref = artifact.get("reviewer_public_key_ref")
+    if not key_ref and signature_field == "grant_signature":
+        key_ref = (artifact.get("issuer") or {}).get("issuer_key_id")
     if not sig or not key_ref:
         return False
     if artifact.get("signed_payload_hash") != artifact.get(hash_field):
