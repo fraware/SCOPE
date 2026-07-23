@@ -14,6 +14,7 @@ HASH_FIELDS = frozenset(
         "event_hash",
         "previous_event_hash",
         "manifest_hash",
+        "resolution_hash",
     }
 )
 
@@ -28,6 +29,7 @@ SIGNATURE_FIELDS = frozenset(
         "manifest_signature_key_id",
         "attestation_signature",
         "reviewer_public_key_path",
+        "resolver_signature",
     }
 )
 
