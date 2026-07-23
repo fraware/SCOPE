@@ -88,8 +88,18 @@ def check_expiration(
         raise ExpirationError("Grant expired: single validation run completed")
 
     absolute = expiration.get("absolute_expiration")
-    if absolute and context.get("current_time"):
-        if context["current_time"] >= absolute:
+    if absolute:
+        now = context.get("current_time")
+        if now is None:
+            from datetime import datetime, timezone
+
+            now = (
+                datetime.now(timezone.utc)
+                .replace(microsecond=0)
+                .isoformat()
+                .replace("+00:00", "Z")
+            )
+        if now >= absolute:
             raise ExpirationError("Grant expired: absolute expiration reached")
 
 
