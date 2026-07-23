@@ -28,6 +28,7 @@ PRODUCTION_REST_REQUIREMENTS = (
     "server_controlled_artifact_store",
     "production_signing_verifier",
     "minimum_ial_sal_policy",
+    "signed_authorization_manifest",
 )
 
 
@@ -46,7 +47,7 @@ def production_rest_ready() -> tuple[bool, list[str]]:
         missing.append("tenant_authorization_mapping")
     ledger = os.environ.get("SCOPE_LEDGER_PATH") or os.environ.get("SCOPE_LEDGER_SQLITE_PATH")
     backend = os.environ.get("SCOPE_LEDGER_BACKEND", "")
-    if not ledger and backend not in ("sqlite", "sql", "transactional"):
+    if not ledger and backend not in ("sqlite", "sql", "transactional", "postgres", "postgresql"):
         missing.append("persistent_transactional_ledger")
     if not os.environ.get("SCOPE_POLICY_DIR") and not os.environ.get("SCOPE_POLICY_BUNDLE_ROOT"):
         missing.append("server_controlled_policy_registry")
@@ -69,6 +70,10 @@ def production_rest_ready() -> tuple[bool, list[str]]:
             missing.append("minimum_ial_sal_policy")
     else:
         missing.append("minimum_ial_sal_policy")
+    if not os.environ.get("SCOPE_AUTHORIZATION_MANIFEST_PATH"):
+        missing.append("signed_authorization_manifest")
+    if not os.environ.get("SCOPE_AUTHORIZATION_MANIFEST_PUBLIC_KEY"):
+        missing.append("signed_authorization_manifest")
     # de-dupe
     missing = sorted(set(missing))
     return (len(missing) == 0, missing)
@@ -121,9 +126,18 @@ def resolve_principal_from_request(
     tenant = str(
         claims.get("tenant_id")
         or claims.get("tid")
-        or os.environ.get("SCOPE_TENANT_ID")
-        or "default"
+        or ""
     )
+    if not tenant:
+        from scope.config import is_production_mode
+
+        single = os.environ.get("SCOPE_SINGLE_TENANT_ID") or os.environ.get("SCOPE_TENANT_ID")
+        if is_production_mode() and not single:
+            raise ScopeValidationError(
+                "JWT without tenant claim fails in production unless "
+                "SCOPE_SINGLE_TENANT_ID / SCOPE_TENANT_ID is configured"
+            )
+        tenant = single or "default"
     perms = claims.get("scope_api_permissions") or claims.get("permissions") or []
     if isinstance(perms, str):
         perms = [perms]
@@ -135,3 +149,68 @@ def resolve_principal_from_request(
         identity_source="oidc_jwt",
         claims=claims,
     )
+
+
+ENDPOINT_PERMISSIONS = (
+    "packets:create",
+    "decisions:submit",
+    "decisions:sign",
+    "sessions:create",
+    "sessions:vote",
+    "grants:issue",
+    "grants:check",
+    "grants:revoke",
+    "queues:read",
+    "queues:write",
+    "keys:admin",
+    "policies:read",
+    "policies:admin",
+    "export:write",
+    "verify:run",
+    "ledger:write",
+    "identity:verify",
+)
+
+
+def principal_has_permission(principal: AuthenticatedPrincipal, permission: str) -> bool:
+    perms = set(principal.api_permissions or [])
+    if "*" in perms or "admin" in perms:
+        return True
+    return permission in perms
+
+
+def require_permission(permission: str):
+    """FastAPI dependency factory binding endpoint actions to API permissions."""
+
+    def _check(principal: AuthenticatedPrincipal) -> AuthenticatedPrincipal:
+        if not principal_has_permission(principal, permission):
+            raise ScopeValidationError(f"Permission denied: requires '{permission}'")
+        return principal
+
+    return _check
+
+
+def bind_reviewer_to_principal(
+    reviewer: dict[str, Any],
+    principal: AuthenticatedPrincipal,
+    *,
+    allow_service_delegation: bool = False,
+) -> dict[str, Any]:
+    """
+    Bind reviewer identity to the authenticated principal.
+
+    A user must not submit a decision on behalf of another reviewer by changing
+    the request reviewer dictionary unless a formal service delegation exists.
+    """
+    bound = dict(reviewer)
+    if principal.identity_source == "service_identity" and allow_service_delegation:
+        return bound
+    if bound.get("reviewer_id") and str(bound["reviewer_id"]) != principal.caller_id:
+        raise ScopeValidationError(
+            f"Reviewer '{bound.get('reviewer_id')}' does not match authenticated "
+            f"principal '{principal.caller_id}'"
+        )
+    bound["reviewer_id"] = principal.caller_id
+    if principal.roles and not bound.get("role"):
+        bound["role"] = principal.roles[0]
+    return bound
