@@ -234,7 +234,12 @@ def run_scenario(scenario: dict[str, Any]) -> ScenarioResult:
             ledger_path = None
             if scenario.get("ledger_delivery_mode"):
                 ledger_path = Path(ledger_tmp) / "events.jsonl"
-            engine = ScopeEngine.from_policy_dir(POLICY, ledger_path=ledger_path)
+            engine = ScopeEngine.from_policy_dir(
+            POLICY,
+            ledger_path=ledger_path,
+            require_manifest_signature=False,
+            require_production_deps=False,
+        )
             return _run_scenario_with_engine(engine, scenario, defer_ledger_env=defer_ledger)
     finally:
         _restore_ledger_env(saved_ledger_env)
@@ -467,7 +472,11 @@ def _run_scenario_with_engine(
             (policy_dir / "reviewer_key_registry.yaml").write_text(
                 yaml.safe_dump(registry), encoding="utf-8"
             )
-            engine = ScopeEngine.from_policy_dir(policy_dir)
+            engine = ScopeEngine.from_policy_dir(
+                policy_dir,
+                require_manifest_signature=False,
+                require_production_deps=False,
+            )
             # Re-bind packet/decision against the registry-enabled engine.
             packet = engine.create_packet(scenario["akta_record"], scenario["akta_trigger"])
             decision = engine.submit_decision(
