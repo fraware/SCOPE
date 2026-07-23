@@ -49,15 +49,37 @@ def build_approval_decision_input(
     rationale: str,
     policy: Any,
 ) -> dict[str, Any]:
+    from scope.scopes import envelope_for_scope
+
     validate_scope(grant_scope, policy)
     action_type = packet["review_request"]["scientific_action_type"]
     requested_scope = packet["review_request"].get("requested_scope")
     decision_type = infer_approval_decision_type(
         action_type, grant_scope, requested_scope, policy
     )
+    ctx = packet.get("scientific_context") or {}
+    target = {}
+    if ctx.get("protocol_version") or ctx.get("protocol_id"):
+        target = {"type": "protocol"}
+        if ctx.get("protocol_id"):
+            target["protocol_id"] = ctx["protocol_id"]
+        if ctx.get("protocol_version"):
+            target["protocol_version"] = ctx["protocol_version"]
+    environment = {
+        k: ctx[k]
+        for k in ("project_id", "domain_overlay", "tenant_id", "deployment_id")
+        if ctx.get(k)
+    }
+    envelope = envelope_for_scope(
+        grant_scope,
+        policy,
+        target=target or None,
+        environment=environment or None,
+    )
     return {
         "type": decision_type,
         "approved_scope": grant_scope,
+        "approved_authorization_envelope": envelope.to_dict(),
         "rationale": rationale,
     }
 
@@ -422,6 +444,7 @@ def run_akta_review(
         packet,
         decision,
         signing_provider=signing_provider,
+        issuer_signer=signer if is_production_mode() else None,
     )
 
     queue_entry = None

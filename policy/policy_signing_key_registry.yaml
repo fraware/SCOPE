@@ -1,0 +1,5 @@
+# Institutional policy-signing keys for the authorization manifesto (P1-A).
+# Production/institutional profiles require an active entry matching the
+# manifesto signature key. Empty by default for reference/dev clones.
+version: "policy-signing-key-registry-v1"
+keys: {}

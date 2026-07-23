@@ -32,7 +32,10 @@ def test_protocol_draft_scoped_approval():
 def test_overbroad_rejection_against_requested_scope():
     engine = ScopeEngine.from_policy_dir(ROOT / "policy")
     packet = engine.create_packet(DRIFT / "akta_record.json", DRIFT / "review_trigger.json")
-    with pytest.raises(ScopeValidationError, match="stronger than requested"):
+    with pytest.raises(
+        ScopeValidationError,
+        match="stronger than requested|not equal to or narrower|incomparable",
+    ):
         engine.submit_decision(
             packet,
             {"reviewer_id": "r1", "role": "protocol_owner"},

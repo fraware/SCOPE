@@ -63,7 +63,8 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-v --tb=short"
 markers = [
-    "live_contract: optional live PF/PCS repo validation (requires env paths)",
+    "live_contract: optional live PF/PCS/AKTA repo validation (requires env paths)",
+    "enforce_manifest: require signed authorization manifest (disable unsigned escape hatch)",
 ]
 
 [tool.ruff]

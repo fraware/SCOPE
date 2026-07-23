@@ -97,8 +97,14 @@ def test_replace_vote(tmp_path):
         replace_vote=True,
     )
     status = engine.session_status(session.session_id)
-    assert len(status["votes"]) == 1
-    assert status["votes"][0]["approved_scope"] == "single_validation_plan"
+    # Superseded vote retained for audit; only one active vote per reviewer.
+    assert len(status["votes"]) == 2
+    assert sum(1 for v in status["votes"] if not v.get("superseded")) == 1
+    active = [v for v in status["votes"] if not v.get("superseded")][0]
+    assert active["approved_scope"] == "single_validation_plan"
+    assert active.get("canonical_decision", {}).get("decision", {}).get("rationale") == (
+        "revised rationale only"
+    )
 
 
 def test_get_session_from_snapshot_only(tmp_path):

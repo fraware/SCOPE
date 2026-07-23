@@ -1,4 +1,4 @@
-__pycache__/
+﻿__pycache__/
 *.py[cod]
 *$py.class
 *.egg-info/
@@ -21,3 +21,6 @@ venv/
 
 out/
 
+
+# Hypothesis property-test cache (do not commit)
+.hypothesis/

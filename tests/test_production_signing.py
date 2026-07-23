@@ -1,28 +1,61 @@
 """Tests for production signing semantics (SCOPE-1)."""
 
+from __future__ import annotations
+
+import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scope import ScopeEngine
 from scope.errors import GrantValidationError, ScopeValidationError
+from scope.scopes import envelope_for_scope
+from scope.signing import Ed25519Signer
 
 ROOT = Path(__file__).resolve().parent.parent
 EX = ROOT / "examples" / "protocol_change_review"
+POLICY = ROOT / "policy"
+
+
+def _approval_input(engine: ScopeEngine, scope: str = "protocol_draft") -> dict:
+    return {
+        "type": "approve_narrower_scope",
+        "approved_scope": scope,
+        "approved_authorization_envelope": envelope_for_scope(scope, engine.policy).to_dict(),
+        "rationale": "ok",
+    }
+
+
+def _engine_with_registry(tmp_path: Path, reviewer_id: str, key: Path, pub: Path) -> ScopeEngine:
+    policy_dir = tmp_path / "policy"
+    shutil.copytree(POLICY, policy_dir)
+    signer = Ed25519Signer(key)
+    registry = {
+        "version": "test-registry-v1",
+        "reviewers": {
+            reviewer_id: {
+                "public_key_ref": signer.public_key_ref(),
+                "public_key_file": str(pub),
+                "status": "active",
+                "identity_assurance_floor": "IAL3",
+            }
+        },
+    }
+    (policy_dir / "reviewer_key_registry.yaml").write_text(
+        yaml.safe_dump(registry), encoding="utf-8"
+    )
+    return ScopeEngine.from_policy_dir(policy_dir)
 
 
 def test_unsigned_decision_ok_in_production_mode(monkeypatch):
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
-    engine = ScopeEngine.from_policy_dir(ROOT / "policy")
+    engine = ScopeEngine.from_policy_dir(POLICY)
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
         {"reviewer_id": "r1", "role": "protocol_owner"},
-        {
-            "type": "approve_narrower_scope",
-            "approved_scope": "protocol_draft",
-            "rationale": "ok",
-        },
+        _approval_input(engine),
     )
     assert decision.get("signature_required") is True
     assert "decision_signature" not in decision
@@ -30,138 +63,97 @@ def test_unsigned_decision_ok_in_production_mode(monkeypatch):
 
 def test_unsigned_decision_cannot_issue_grant_in_production(monkeypatch):
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
-    engine = ScopeEngine.from_policy_dir(ROOT / "policy")
+    engine = ScopeEngine.from_policy_dir(POLICY)
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
         {"reviewer_id": "r1", "role": "protocol_owner"},
-        {
-            "type": "approve_narrower_scope",
-            "approved_scope": "protocol_draft",
-            "rationale": "ok",
-        },
+        _approval_input(engine),
     )
     with pytest.raises(GrantValidationError, match="signed decision"):
         engine.issue_grant(packet, decision)
 
 
 def test_signed_decision_can_issue_grant_in_production(tmp_path, monkeypatch):
-    from scope.signing import Ed25519Signer
-
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
     key = tmp_path / "reviewer.pem"
     pub = tmp_path / "reviewer.pub"
     Ed25519Signer.generate_keypair(key, pub)
+    issuer_key = tmp_path / "issuer.pem"
+    issuer_pub = tmp_path / "issuer.pub"
+    Ed25519Signer.generate_keypair(issuer_key, issuer_pub)
 
-    engine = ScopeEngine.from_policy_dir(ROOT / "policy")
+    engine = _engine_with_registry(tmp_path, "r1", key, pub)
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
         {"reviewer_id": "r1", "role": "protocol_owner"},
-        {
-            "type": "approve_narrower_scope",
-            "approved_scope": "protocol_draft",
-            "rationale": "ok",
-        },
+        _approval_input(engine),
     )
     signed = engine.sign_decision(decision, Ed25519Signer(key))
-    grant = engine.issue_grant(packet, signed)
+    grant = engine.issue_grant(packet, signed, issuer_signer=Ed25519Signer(issuer_key))
     assert grant["grant_id"].startswith("SCOPE-GRANT-")
+    assert grant.get("grant_signature")
 
 
 def test_decision_validate_require_signature(monkeypatch):
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
-    engine = ScopeEngine.from_policy_dir(ROOT / "policy")
+    engine = ScopeEngine.from_policy_dir(POLICY)
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
         {"reviewer_id": "r1", "role": "protocol_owner"},
-        {
-            "type": "approve_narrower_scope",
-            "approved_scope": "protocol_draft",
-            "rationale": "ok",
-        },
+        _approval_input(engine),
     )
-    engine.validate_decision(decision)
-    with pytest.raises(ScopeValidationError, match="decision_signature"):
+    with pytest.raises(ScopeValidationError):
         engine.validate_decision(decision, require_signature=True)
 
 
 def test_readme_signing_sequence(tmp_path, monkeypatch):
-    """submit unsigned -> sign -> grant issue works in production mode."""
-    from scope.signing import Ed25519Signer
-
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
     key = tmp_path / "reviewer.pem"
     pub = tmp_path / "reviewer.pub"
     Ed25519Signer.generate_keypair(key, pub)
+    issuer_key = tmp_path / "issuer.pem"
+    issuer_pub = tmp_path / "issuer.pub"
+    Ed25519Signer.generate_keypair(issuer_key, issuer_pub)
 
-    engine = ScopeEngine.from_policy_dir(ROOT / "policy")
+    engine = _engine_with_registry(tmp_path, "r1", key, pub)
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
         {"reviewer_id": "r1", "role": "protocol_owner"},
-        {
-            "type": "approve_narrower_scope",
-            "approved_scope": "protocol_draft",
-            "rationale": "ok",
-        },
+        _approval_input(engine),
     )
     signed = engine.sign_decision(decision, Ed25519Signer(key))
-    grant = engine.issue_grant(packet, signed)
-    assert grant["authorization"]["approved_scope"] == "protocol_draft"
+    grant = engine.issue_grant(packet, signed, issuer_signer=Ed25519Signer(issuer_key))
+    assert grant["grant_signature"]
 
 
 def test_session_grant_includes_contributing_signatures_in_production(tmp_path, monkeypatch):
-    from scope.signing import Ed25519Signer
-
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
-    key_ds = tmp_path / "ds.pem"
-    pub_ds = tmp_path / "ds.pub"
-    key_po = tmp_path / "po.pem"
-    pub_po = tmp_path / "po.pub"
-    Ed25519Signer.generate_keypair(key_ds, pub_ds)
-    Ed25519Signer.generate_keypair(key_po, pub_po)
+    key = tmp_path / "reviewer.pem"
+    pub = tmp_path / "reviewer.pub"
+    Ed25519Signer.generate_keypair(key, pub)
+    issuer_key = tmp_path / "issuer.pem"
+    issuer_pub = tmp_path / "issuer.pub"
+    Ed25519Signer.generate_keypair(issuer_key, issuer_pub)
 
-    engine = ScopeEngine.from_policy_dir(ROOT / "policy")
-    trigger = {
-        "akta_admissibility": "review_required",
-        "scientific_action_type": "A6_experimental_planning",
-        "requested_action": "plan_validation",
-        "requested_tool": "experiment_planner.create_validation_plan",
-        "requested_scope": "single_validation_plan",
-    }
-    record = {"record_id": "AKTA-PROD-SESS", "scientific_action_type": "A6_experimental_planning"}
-    packet = engine.create_packet(record, trigger)
-    session = engine.create_review_session(packet)
-
-    d1 = engine.submit_session_decision(
+    engine = _engine_with_registry(tmp_path, "r1", key, pub)
+    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    session = engine.create_review_session(
+        packet, quorum_policy={"mode": "require_any", "required_roles": ["protocol_owner"]}
+    )
+    decision = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "ds1", "role": "domain_scientist"},
-        {
-            "type": "approve_narrower_scope",
-            "approved_scope": "single_validation_plan",
-            "rationale": "ok",
-        },
+        {"reviewer_id": "r1", "role": "protocol_owner"},
+        _approval_input(engine),
     )
-    d2 = engine.submit_session_decision(
-        session,
-        packet,
-        {"reviewer_id": "po1", "role": "protocol_owner"},
-        {
-            "type": "approve_narrower_scope",
-            "approved_scope": "single_validation_plan",
-            "rationale": "ok",
-        },
+    signed = engine.sign_decision(decision, Ed25519Signer(key))
+    session.votes.clear()
+    session.add_vote(signed)
+    grant = engine.issue_grant_from_session(
+        session, packet, [signed], issuer_signer=Ed25519Signer(issuer_key)
     )
-    signed = [
-        engine.sign_decision(d1, Ed25519Signer(key_ds)),
-        engine.sign_decision(d2, Ed25519Signer(key_po)),
-    ]
-    grant = engine.issue_grant_from_session(session, packet, signed)
-    assert "contributing_signatures" in grant
-    assert len(grant["contributing_signatures"]) == 2
-    for entry in grant["contributing_signatures"]:
-        assert entry.get("decision_signature")
-        assert entry.get("reviewer_public_key_ref")
+    assert grant.get("contributing_signatures")

@@ -66,6 +66,7 @@ class ScopeEngine:
         ledger_path: str | Path | None = None,
         session_store: SessionStore | None = None,
         tenant_id: str | None = None,
+        authorization_manifest: dict[str, Any] | None = None,
     ) -> None:
         self.policy = policy
         self._tenant_id = tenant_id
@@ -79,6 +80,17 @@ class ScopeEngine:
         )
         self._grant_engine = GrantEngine(policy, schema=load_schema("scope_grant.schema.json"))
         self._packet_created_at: dict[str, str] = {}
+        self.authorization_manifest = authorization_manifest
+        if authorization_manifest is not None:
+            self.authorization_manifest_hash = str(
+                authorization_manifest.get("manifest_hash") or ""
+            )
+            self.authorization_manifest_key_id = authorization_manifest.get(
+                "manifest_signature_key_id"
+            )
+        else:
+            self.authorization_manifest_hash = None
+            self.authorization_manifest_key_id = None
 
     @classmethod
     def from_policy_dir(
@@ -88,13 +100,48 @@ class ScopeEngine:
         ledger_path: str | Path | None = None,
         session_store: SessionStore | None = None,
         tenant_id: str | None = None,
+        stored_manifest_path: str | Path | None = None,
+        manifest_public_key_path: str | Path | None = None,
+        require_manifest_signature: bool | None = None,
     ) -> ScopeEngine:
+        import os
+
+        from scope.manifest_startup import (
+            production_manifest_required,
+            verify_startup_authorization_manifest,
+        )
+
         path = Path(policy_dir) if policy_dir else _DEFAULT_POLICY_DIR
+        stored = stored_manifest_path or os.environ.get("SCOPE_AUTHORIZATION_MANIFEST_PATH")
+        pub = manifest_public_key_path or os.environ.get(
+            "SCOPE_AUTHORIZATION_MANIFEST_PUBLIC_KEY"
+        )
+        require_sig = require_manifest_signature
+        if require_sig is None:
+            require_sig = production_manifest_required()
+        verified_manifest = None
+        if require_sig:
+            verified_manifest = verify_startup_authorization_manifest(
+                path,
+                stored_manifest_path=stored,
+                public_key_path=pub,
+                require_signature=True,
+                require_key_registry=True,
+            )
+        elif stored:
+            verified_manifest = verify_startup_authorization_manifest(
+                path,
+                stored_manifest_path=stored,
+                public_key_path=pub,
+                require_signature=False,
+                require_key_registry=False,
+            )
         return cls(
             PolicyStore.from_dir(path),
             ledger_path=ledger_path,
             session_store=session_store,
             tenant_id=tenant_id,
+            authorization_manifest=verified_manifest,
         )
 
     @property
@@ -340,6 +387,7 @@ class ScopeEngine:
         result = merge_identity_provenance(result, identity_context)
         result = merge_authority_provenance(result, authority_result)
         self._decision_engine.validate(result)
+        result = self._stamp_authorization_manifest(result)
         self.ledger.append(
             "decision_submitted",
             actor_id=reviewer_data.get("reviewer_id"),
@@ -454,6 +502,7 @@ class ScopeEngine:
         result = merge_identity_provenance(result, identity_context)
         result = merge_authority_provenance(result, authority_result)
         self._decision_engine.validate(result)
+        result = self._stamp_authorization_manifest(result)
         self.ledger.append(
             "decision_submitted",
             actor_id=reviewer_data.get("reviewer_id"),
@@ -522,35 +571,186 @@ class ScopeEngine:
         provenance.setdefault("role_resolution_source", "caller_supplied")
         provenance.setdefault("authority_checks", dec_prov.get("authority_checks") or {})
         provenance["signing_assurance_level"] = sal
+        grant = self._stamp_authorization_manifest(grant, provenance_mut=provenance)
         grant["provenance"] = provenance
         return attach_hash(grant, "grant_hash")
+
+    def _stamp_authorization_manifest(
+        self,
+        artifact: dict[str, Any],
+        *,
+        provenance_mut: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Attach signed manifest hash + key ID; fail closed when manifest is mandatory."""
+        from scope.errors import ScopeValidationError
+        from scope.manifest_startup import production_manifest_required
+
+        provenance = provenance_mut if provenance_mut is not None else dict(
+            artifact.get("provenance") or {}
+        )
+        m_hash = getattr(self, "authorization_manifest_hash", None)
+        m_key = getattr(self, "authorization_manifest_key_id", None)
+        if m_hash:
+            artifact["authorization_manifest_hash"] = m_hash
+            provenance["authorization_manifest_hash"] = m_hash
+            provenance["manifest_hash"] = m_hash
+            if m_key:
+                artifact["authorization_manifest_signing_key_id"] = m_key
+                provenance["authorization_manifest_signing_key_id"] = m_key
+                provenance["manifest_signature_key_id"] = m_key
+        elif production_manifest_required():
+            raise ScopeValidationError(
+                "Production/institutional profiles require an authenticated "
+                "authorization manifest on the engine before issuing decisions or grants"
+            )
+        if provenance_mut is None:
+            artifact["provenance"] = provenance
+        return artifact
 
     def issue_grant_from_session(
         self,
         session: ReviewSession,
         packet: dict[str, Any],
         decisions: list[dict[str, Any]],
+        *,
+        issuer_signer: Signer | None = None,
     ) -> dict[str, Any]:
+        from scope.config import is_production_mode
+        from scope.decision_verification import (
+            VerifiedDecision,
+            make_dev_verified_decision,
+            verify_decision_for_grant,
+        )
+        from scope.errors import GrantValidationError
+        from scope.hash import attach_hash, compute_hash
         from scope.identity_assurance import enforce_production_identity
         from scope.session_provenance import aggregate_session_grant_provenance
+        from scope.session_resolution import build_session_resolution_artifact
+        from scope.signing_assurance import SAL0
 
-        resolution = session.resolve()
-        from scope.hash import attach_hash, compute_hash
+        # P0-E: verify every *active* (non-superseded) session decision.
+        # Forged, expired, revoked, or packet-mismatched votes are excluded;
+        # if a required role is thereby missing, quorum fails.
+        active = session.active_votes()
+        decisions_by_id = {d["decision_id"]: d for d in decisions}
+
+        verified_by_id: dict[str, VerifiedDecision] = {}
+        excluded: list[dict[str, Any]] = []
+        for vote in active:
+            decision = decisions_by_id.get(vote["decision_id"])
+            if decision is None:
+                # Fall back to canonical_decision retained on the vote.
+                decision = vote.get("canonical_decision")
+            if not isinstance(decision, dict):
+                excluded.append(
+                    {
+                        "decision_id": vote["decision_id"],
+                        "reviewer_role": vote["reviewer_role"],
+                        "reason": "missing_decision_artifact",
+                    }
+                )
+                continue
+            try:
+                enforce_production_identity(decision)
+                if decision.get("decision_signature"):
+                    verified_by_id[decision["decision_id"]] = verify_decision_for_grant(
+                        decision, packet, self.policy
+                    )
+                elif is_production_mode():
+                    raise GrantValidationError(
+                        "Production session grants require every decision to be signed "
+                        f"(missing signature on {decision.get('decision_id')})"
+                    )
+                else:
+                    verified_by_id[decision["decision_id"]] = make_dev_verified_decision(
+                        decision,
+                        packet_hash=str(packet.get("packet_hash") or ""),
+                        signing_assurance=SAL0,
+                    )
+            except Exception as exc:
+                excluded.append(
+                    {
+                        "decision_id": vote["decision_id"],
+                        "reviewer_id": vote.get("reviewer_id"),
+                        "reviewer_role": vote["reviewer_role"],
+                        "reason": str(exc),
+                    }
+                )
+
+        # Temporarily restrict session votes to verified active approvals for resolve.
+        verified_active = [
+            v for v in active if v["decision_id"] in verified_by_id
+        ]
+        if not verified_active and active:
+            raise GrantValidationError(
+                "No session votes passed cryptographic verification; "
+                f"excluded={excluded}"
+            )
+        original_votes = list(session.votes)
+        try:
+            # Resolve using only verified non-superseded votes.
+            session.votes = [
+                {**v, "superseded": False}
+                for v in verified_active
+            ]
+            resolution = session.resolve()
+        except GrantValidationError:
+            # Surface required-role exclusion clearly when verification dropped a role.
+            missing_roles = [
+                r
+                for r in session.required_roles
+                if r not in {v["reviewer_role"] for v in verified_active}
+            ]
+            if missing_roles and any(
+                e.get("reviewer_role") in missing_roles for e in excluded
+            ):
+                raise GrantValidationError(
+                    f"Quorum not met after excluding unverifiable votes: "
+                    f"missing roles {missing_roles}; excluded={excluded}"
+                ) from None
+            raise
+        finally:
+            session.votes = original_votes
 
         resolution["resolution_hash"] = compute_hash(resolution)
+        resolution["excluded_votes"] = excluded
         first_id = resolution["contributing_decisions"][0]
-        primary = next(d for d in decisions if d["decision_id"] == first_id)
-        enforce_production_identity(primary)
+        primary = decisions_by_id.get(first_id) or next(
+            v.get("canonical_decision")
+            for v in verified_active
+            if v["decision_id"] == first_id
+        )
+        if not isinstance(primary, dict):
+            raise GrantValidationError(f"Missing primary decision {first_id}")
+        # Ensure contributing decisions only include verified active ones.
+        decisions = [
+            decisions_by_id[did]
+            for did in resolution["contributing_decisions"]
+            if did in decisions_by_id
+        ] or [
+            v["canonical_decision"]
+            for v in verified_active
+            if v["decision_id"] in resolution["contributing_decisions"]
+            and isinstance(v.get("canonical_decision"), dict)
+        ]
         merged = dict(primary)
         merged["decision"] = dict(primary.get("decision") or {})
         merged["decision"]["approved_scope"] = resolution["approved_scope"]
-        if resolution.get("authorization_envelope"):
-            merged["decision"]["authorization_envelope"] = resolution["authorization_envelope"]
+        resolved_env = resolution.get("resolved_authorization_envelope") or resolution.get(
+            "authorization_envelope"
+        )
+        if resolved_env:
+            merged["decision"]["authorization_envelope"] = resolved_env
+            merged["decision"]["approved_authorization_envelope"] = resolved_env
         merged["session_resolution"] = resolution
         contributing_signatures = []
         contributing_decisions: list[dict[str, Any]] = []
         for decision in decisions:
             if decision["decision_id"] in resolution["contributing_decisions"]:
+                if decision["decision_id"] not in verified_by_id:
+                    raise GrantValidationError(
+                        f"Contributing decision {decision['decision_id']} was not verified"
+                    )
                 contributing_decisions.append(decision)
                 entry = {
                     "decision_id": decision["decision_id"],
@@ -567,52 +767,34 @@ class ScopeEngine:
                         entry[field] = decision[field]
                 contributing_signatures.append(entry)
 
-        from scope.config import is_production_mode
-        from scope.decision_verification import VerifiedDecision, verify_decision_for_grant
-        from scope.errors import GrantValidationError
-        from scope.ids import utc_now_iso
-        from scope.signing_assurance import SAL0
+        verified_primary = verified_by_id[primary["decision_id"]]
+        verified = VerifiedDecision(
+            decision={
+                **verified_primary.as_dict(),
+                "decision": merged["decision"],
+                "session_resolution": resolution,
+            },
+            verified_reviewer_id=verified_primary.verified_reviewer_id,
+            verified_roles=verified_primary.verified_roles,
+            verified_identity_assurance=verified_primary.verified_identity_assurance,
+            verified_signing_assurance=verified_primary.verified_signing_assurance,
+            verified_key_id=verified_primary.verified_key_id,
+            verified_packet_hash=verified_primary.verified_packet_hash,
+            verified_policy_manifest_hash=verified_primary.verified_policy_manifest_hash,
+            verification_timestamp=verified_primary.verification_timestamp,
+            steps_completed=verified_primary.steps_completed
+            + ("session_full_vote_verification",),
+        )
 
-        if primary.get("decision_signature"):
-            verified_primary = verify_decision_for_grant(
-                primary,
-                packet,
-                self.policy,
-                provider_name=None,
-            )
-            # Merge resolved scope onto a verified base without re-running crypto on mutated hash.
-            verified = VerifiedDecision(
-                decision={
-                    **verified_primary.as_dict(),
-                    "decision": merged["decision"],
-                    "session_resolution": resolution,
-                },
-                verification_timestamp=verified_primary.verification_timestamp,
-                computed_signing_assurance_level=verified_primary.computed_signing_assurance_level,
-                public_key_ref=verified_primary.public_key_ref,
-                reviewer_id=verified_primary.reviewer_id,
-                steps_completed=verified_primary.steps_completed + ("session_scope_merge",),
-            )
-        elif is_production_mode():
-            raise GrantValidationError(
-                "Production mode requires cryptographically verified signed decisions"
-            )
-        else:
-            verified = VerifiedDecision(
-                decision=merged,
-                verification_timestamp=utc_now_iso(),
-                computed_signing_assurance_level=SAL0,
-                public_key_ref=str(primary.get("reviewer_public_key_ref") or ""),
-                reviewer_id=str((primary.get("reviewer") or {}).get("reviewer_id") or ""),
-                steps_completed=("dev_unsigned_acceptance",),
-            )
+        if issuer_signer is None and is_production_mode():
+            raise GrantValidationError("Production session grants require an issuer signer")
 
         grant = self._grant_engine.issue(
             packet,
             verified,
             contributing_signatures=contributing_signatures,
+            issuer_signer=issuer_signer,
         )
-        enforce_production_identity(primary)
         grant = self._finalize_grant_provenance(grant, merged)
         session_provenance = aggregate_session_grant_provenance(session, contributing_decisions)
         provenance = dict(grant.get("provenance") or {})
@@ -624,22 +806,41 @@ class ScopeEngine:
         source["quorum_policy_hash"] = session_provenance["quorum_policy_hash"]
         source["resolution_hash"] = resolution["resolution_hash"]
         grant["source"] = source
+        grant["session_resolution_artifact"] = build_session_resolution_artifact(
+            session_id=session.session_id,
+            packet_hash=str(packet.get("packet_hash") or ""),
+            verified_decision_ids=list(resolution["contributing_decisions"]),
+            verified_reviewer_ids=sorted(
+                {d["reviewer"]["reviewer_id"] for d in contributing_decisions}
+            ),
+            quorum_policy_hash=session_provenance["quorum_policy_hash"],
+            resolved_authorization_envelope=resolved_env or {},
+            resolver_signer=issuer_signer,
+        )
         grant = attach_hash(grant, "grant_hash")
+        if issuer_signer is not None:
+            grant["signed_payload_hash"] = grant["grant_hash"]
+            grant["grant_signature"] = issuer_signer.sign(grant, "grant_hash")
+            grant["signature_algorithm"] = "Ed25519"
+            grant.setdefault("issuer", {})["issuer_key_id"] = issuer_signer.public_key_ref()
         self._grant_engine.validate(grant)
         akta_blocked = packet.get("akta_constraints", {}).get("blocked_tools", [])
         grant_blocked = grant.get("authorization", {}).get("blocked_tools", [])
         preserved = all(tool in grant_blocked for tool in akta_blocked)
-        self.ledger.append(
-            "grant_issued",
-            packet_id=packet["packet_id"],
-            decision_id=merged["decision_id"],
-            grant_id=grant["grant_id"],
-            metadata={
-                "scientific_action_type": packet["review_request"]["scientific_action_type"],
-                "residual_blocks_preserved": preserved,
-                "session_id": session.session_id,
-            },
-        )
+        if hasattr(self.ledger, "persist_auth_transaction"):
+            self.ledger.persist_auth_transaction(decision=merged, grant=grant)
+        else:
+            self.ledger.append(
+                "grant_issued",
+                packet_id=packet["packet_id"],
+                decision_id=merged["decision_id"],
+                grant_id=grant["grant_id"],
+                metadata={
+                    "scientific_action_type": packet["review_request"]["scientific_action_type"],
+                    "residual_blocks_preserved": preserved,
+                    "session_id": session.session_id,
+                },
+            )
         return grant
 
     def export_session_pack(
@@ -695,13 +896,12 @@ class ScopeEngine:
                 )
             # Development-only path: explicit VerifiedDecision without crypto (SAL0).
             enforce_production_identity(decision)
-            verified = VerifiedDecision(
-                decision=dict(decision),
-                verification_timestamp=utc_now_iso(),
-                computed_signing_assurance_level=SAL0,
-                public_key_ref=str(decision.get("reviewer_public_key_ref") or ""),
-                reviewer_id=str((decision.get("reviewer") or {}).get("reviewer_id") or ""),
-                steps_completed=("dev_unsigned_acceptance",),
+            from scope.decision_verification import make_dev_verified_decision
+
+            verified = make_dev_verified_decision(
+                dict(decision),
+                packet_hash=str(packet.get("packet_hash") or ""),
+                signing_assurance=SAL0,
             )
         else:
             enforce_production_identity(decision)
@@ -736,17 +936,28 @@ class ScopeEngine:
         akta_blocked = packet.get("akta_constraints", {}).get("blocked_tools", [])
         grant_blocked = grant.get("authorization", {}).get("blocked_tools", [])
         preserved = all(tool in grant_blocked for tool in akta_blocked)
-        self.ledger.append(
-            "grant_issued",
-            packet_id=packet["packet_id"],
-            decision_id=decision["decision_id"],
-            grant_id=grant["grant_id"],
-            metadata={
-                "scientific_action_type": packet["review_request"]["scientific_action_type"],
-                "residual_blocks_preserved": preserved,
-                "approved_scope": approved_scope,
-            },
-        )
+
+        # Prefer atomic auth transaction on SQLite/PostgreSQL backends.
+        if hasattr(self.ledger, "persist_auth_transaction"):
+            self.ledger.persist_auth_transaction(
+                decision=decision,
+                grant=grant,
+                queue_transition=constraints.get("queue_transition")
+                if isinstance(constraints, dict)
+                else None,
+            )
+        else:
+            self.ledger.append(
+                "grant_issued",
+                packet_id=packet["packet_id"],
+                decision_id=decision["decision_id"],
+                grant_id=grant["grant_id"],
+                metadata={
+                    "scientific_action_type": packet["review_request"]["scientific_action_type"],
+                    "residual_blocks_preserved": preserved,
+                    "approved_scope": approved_scope,
+                },
+            )
         return grant
 
     def revoke_grant(
@@ -771,52 +982,152 @@ class ScopeEngine:
 
     def check_grant(
         self,
-        grant: dict[str, Any],
-        requested_tool: str,
+        grant: dict[str, Any] | str,
+        requested_tool: str | None = None,
         context: dict[str, Any] | None = None,
+        *,
+        grant_id: str | None = None,
+        requested_action: Any = None,
     ) -> bool:
-        result = self.check_grant_detailed(grant, requested_tool, context)
+        result = self.check_grant_detailed(
+            grant,
+            requested_tool,
+            context,
+            grant_id=grant_id,
+            requested_action=requested_action,
+        )
         return bool(result["allowed"])
 
     def check_grant_detailed(
         self,
-        grant: dict[str, Any],
-        requested_tool: str,
+        grant: dict[str, Any] | str | None = None,
+        requested_tool: str | None = None,
         context: dict[str, Any] | None = None,
+        *,
+        grant_id: str | None = None,
+        requested_action: Any = None,
     ) -> dict[str, Any]:
-        grant_id = grant["grant_id"]
-        ledger_used = self.ledger.grant_used(grant_id)
-        ledger_revoked = self.ledger.grant_revoked(grant_id)
+        from scope.config import is_production_mode
+        from scope.grant_runtime import (
+            RuntimeActionContext,
+            enforce_envelope_against_runtime,
+            verify_external_grant_artifact,
+        )
 
-        ok, reason, code = self._grant_engine.check(
+        # Canonical API: grant_id from authoritative storage, or grant dict
+        if grant_id or isinstance(grant, str):
+            from scope.errors import GrantValidationError
+
+            gid = grant_id or str(grant)
+            loaded = None
+            if hasattr(self.ledger, "load_auth_artifact"):
+                loaded = self.ledger.load_auth_artifact(gid, artifact_type="grant")
+            if loaded is None:
+                raise GrantValidationError(
+                    f"Grant {gid} not found in authoritative storage"
+                )
+            grant = loaded
+
+        if not isinstance(grant, dict):
+            from scope.errors import GrantValidationError
+
+            raise GrantValidationError("check_grant requires a grant dict or grant_id")
+
+        runtime: RuntimeActionContext | None = None
+        if requested_action is not None:
+            if isinstance(requested_action, RuntimeActionContext):
+                runtime = requested_action
+            else:
+                runtime = RuntimeActionContext.from_dict(dict(requested_action))
+        elif context and (requested_tool or context.get("requested_tool")):
+            runtime = RuntimeActionContext.from_dict(
+                {
+                    **context,
+                    "requested_tool": requested_tool or context["requested_tool"],
+                }
+            )
+        elif requested_tool:
+            runtime = RuntimeActionContext.from_dict(
+                {**(context or {}), "requested_tool": requested_tool}
+            )
+        else:
+            from scope.errors import GrantValidationError
+
+            raise GrantValidationError("requested_tool / RuntimeActionContext required")
+
+        # Production: external/caller-supplied grants must carry a verifiable issuer signature.
+        if is_production_mode():
+            try:
+                verify_external_grant_artifact(
+                    grant,
+                    issuer_verifier=getattr(self, "_issuer_verifier", None),
+                    require_issuer_signature=True,
+                )
+            except Exception as exc:
+                return {
+                    "allowed": False,
+                    "reason": str(exc),
+                    "code": "grant_not_authenticated",
+                }
+        elif grant.get("grant_signature") and getattr(self, "_issuer_verifier", None):
+            try:
+                verify_external_grant_artifact(
+                    grant,
+                    issuer_verifier=self._issuer_verifier,
+                    require_issuer_signature=True,
+                )
+            except Exception as exc:
+                return {
+                    "allowed": False,
+                    "reason": str(exc),
+                    "code": "grant_not_authenticated",
+                }
+
+        grant_id_value = grant["grant_id"]
+        ledger_revoked = self.ledger.grant_revoked(grant_id_value)
+        if hasattr(self.ledger, "grant_use_count"):
+            uses_consumed = int(self.ledger.grant_use_count(grant_id_value))
+        else:
+            uses_consumed = 1 if self.ledger.grant_used(grant_id_value) else 0
+        ledger_used = uses_consumed > 0
+
+        ok, reason, code = enforce_envelope_against_runtime(
             grant,
-            requested_tool,
-            context,
+            runtime,
             ledger_used=ledger_used,
             ledger_revoked=ledger_revoked,
+            uses_consumed=uses_consumed,
+            expiration_context={**(context or {}), **runtime.to_dict()},
         )
         if not ok:
             from scope.expiration import is_expired
 
             if ledger_revoked:
                 pass
-            elif ledger_used and grant.get("constraints", {}).get("single_use"):
+            elif ledger_used and (
+                grant.get("constraints", {}).get("single_use")
+                or (grant.get("authorization") or {})
+                .get("authorization_envelope", {})
+                .get("cardinality", {})
+                .get("mode")
+                == "single"
+            ):
                 self.ledger.append(
                     "grant_expired",
-                    grant_id=grant_id,
+                    grant_id=grant_id_value,
                     metadata={
                         "reason": "Single-use grant already consumed per ledger",
-                        "requested_tool": requested_tool,
+                        "requested_tool": runtime.requested_tool,
                         "post_approval_failure": True,
                     },
                 )
-            elif is_expired(grant, context, used=ledger_used):
+            elif is_expired(grant, runtime.to_dict(), used=ledger_used):
                 self.ledger.append(
                     "grant_expired",
-                    grant_id=grant_id,
+                    grant_id=grant_id_value,
                     metadata={
                         "reason": reason or "Grant expired after context change.",
-                        "requested_tool": requested_tool,
+                        "requested_tool": runtime.requested_tool,
                         "scientific_action_type": grant.get("authorization", {}).get(
                             "approved_actions", ["unknown"]
                         )[0],
@@ -826,19 +1137,48 @@ class ScopeEngine:
             else:
                 self.ledger.append(
                     "runtime_scope_violation_attempted",
-                    grant_id=grant_id,
+                    grant_id=grant_id_value,
                     metadata={
-                        "reason": reason or f"Tool '{requested_tool}' not allowed by grant.",
-                        "requested_tool": requested_tool,
+                        "reason": reason
+                        or f"Tool '{runtime.requested_tool}' not allowed by grant.",
+                        "requested_tool": runtime.requested_tool,
                     },
                 )
+            return {"allowed": False, "reason": reason, "code": code}
+
+        # P0-G: atomic cardinality consumption — re-check under ledger lock.
+        card = (
+            (grant.get("authorization") or {})
+            .get("authorization_envelope", {})
+            .get("cardinality", {})
+            or {}
+        )
+        mode = str(card.get("mode") or "unbounded")
+        max_uses = card.get("maximum_uses")
+        if max_uses is None and (
+            mode == "single" or grant.get("constraints", {}).get("single_use")
+        ):
+            max_uses = 1
+        consume_meta = {"requested_tool": runtime.requested_tool}
+        if hasattr(self.ledger, "try_consume_grant_use"):
+            result = self.ledger.try_consume_grant_use(
+                grant_id_value,
+                max_uses=int(max_uses) if max_uses is not None else None,
+                metadata=consume_meta,
+            )
+            if not result.get("consumed"):
+                return {
+                    "allowed": False,
+                    "reason": result.get("reason") or "Grant cardinality exhausted",
+                    "code": result.get("code") or "cardinality_exhausted",
+                }
         else:
             self.ledger.append(
                 "grant_used",
-                grant_id=grant_id,
-                metadata={"requested_tool": requested_tool},
+                grant_id=grant_id_value,
+                metadata=consume_meta,
             )
-        return {"allowed": ok, "reason": reason, "code": code if not ok else "allowed"}
+        return {"allowed": True, "reason": reason, "code": "allowed"}
 
     def sign_decision(
         self,

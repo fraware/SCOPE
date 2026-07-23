@@ -20,7 +20,9 @@ from scope.errors import GrantValidationError, ScopeValidationError
 from scope.render import render_html, render_markdown
 from scope.rest_auth import (
     AuthenticatedPrincipal,
+    bind_reviewer_to_principal,
     production_rest_ready,
+    require_permission,
     resolve_principal_from_request,
 )
 from scope.signing import Ed25519PublicVerifier, Ed25519Signer
@@ -77,6 +79,21 @@ def _require_auth(request: Request) -> AuthenticatedPrincipal:
     request.state.authenticated_tenant_id = principal.tenant_id
     request.state.caller_id = principal.caller_id
     return principal
+
+
+def _perm(permission: str):
+    """Compose auth + permission check for an endpoint."""
+
+    def _dep(
+        principal: AuthenticatedPrincipal = Depends(_require_auth),
+    ) -> AuthenticatedPrincipal:
+        try:
+            require_permission(permission)(principal)
+        except ScopeValidationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        return principal
+
+    return _dep
 
 
 def get_engine(request: Request | None = None) -> ScopeEngine:
@@ -136,13 +153,20 @@ def _audit_rest_request(request: Request, status_code: int) -> None:
         logger.debug("REST audit append failed", exc_info=True)
 
 
-def _issuer_signer_from_env() -> Ed25519Signer:
+def _issuer_signer_from_env() -> Ed25519Signer | None:
+    """Return server-configured issuer signer.
+
+    Production requires a configured key. Development may omit signing so local
+    REST flows remain usable without institutional key material.
+    """
     key_path = os.environ.get("SCOPE_ISSUER_SIGNING_KEY") or os.environ.get("SCOPE_SIGNING_KEY")
     if not key_path:
-        raise HTTPException(
-            status_code=400,
-            detail="Issuer signing key required via SCOPE_ISSUER_SIGNING_KEY",
-        )
+        if is_production_mode():
+            raise HTTPException(
+                status_code=400,
+                detail="Issuer signing key required via SCOPE_ISSUER_SIGNING_KEY",
+            )
+        return None
     return Ed25519Signer(key_path)
 
 
@@ -319,18 +343,18 @@ def health() -> dict[str, str]:
     return {"status": "ok", "version": __version__}
 
 
-@app.post("/v0/packets", dependencies=[Depends(_require_auth)])
+@app.post("/v0/packets", dependencies=[Depends(_perm("packets:create"))])
 def create_packet(req: PacketCreateRequest) -> dict[str, Any]:
     return get_engine().create_packet(req.akta_record, req.akta_trigger, vsa_report=req.vsa_report)
 
 
-@app.post("/v0/packets/validate", dependencies=[Depends(_require_auth)])
+@app.post("/v0/packets/validate", dependencies=[Depends(_perm("packets:create"))])
 def validate_packet(packet: dict[str, Any]) -> dict[str, str]:
     get_engine().validate_packet(packet)
     return {"status": "valid"}
 
 
-@app.post("/v0/packets/render", dependencies=[Depends(_require_auth)])
+@app.post("/v0/packets/render", dependencies=[Depends(_perm("packets:create"))])
 def render_packet(req: PacketRenderRequest) -> dict[str, str]:
     engine = get_engine()
     content = (
@@ -341,18 +365,30 @@ def render_packet(req: PacketRenderRequest) -> dict[str, str]:
     return {"format": req.format, "content": content}
 
 
-@app.post("/v0/decisions", dependencies=[Depends(_require_auth)])
-def submit_decision(req: DecisionRequest) -> dict[str, Any]:
+@app.post("/v0/decisions", dependencies=[Depends(_perm("decisions:submit"))])
+def submit_decision(
+    req: DecisionRequest,
+    principal: AuthenticatedPrincipal = Depends(_perm("decisions:submit")),
+) -> dict[str, Any]:
     try:
-        return get_engine().submit_decision(req.packet, req.reviewer, req.decision)
+        reviewer = req.reviewer
+        if principal.identity_source in ("oidc_jwt", "saml_assertion"):
+            reviewer = bind_reviewer_to_principal(
+                req.reviewer, principal, allow_service_delegation=False
+            )
+        elif principal.identity_source == "service_identity":
+            reviewer = bind_reviewer_to_principal(
+                req.reviewer, principal, allow_service_delegation=True
+            )
+        return get_engine().submit_decision(req.packet, reviewer, req.decision)
     except Exception as exc:
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/decisions/sign", dependencies=[Depends(_require_auth)])
+@app.post("/v0/decisions/sign", dependencies=[Depends(_perm("decisions:sign"))])
 def sign_decision(
     req: SignRequest,
-    principal: AuthenticatedPrincipal = Depends(_require_auth),
+    principal: AuthenticatedPrincipal = Depends(_perm("decisions:sign")),
 ) -> dict[str, Any]:
     """Sign a validated decision artifact with the server issuer key only."""
     try:
@@ -364,6 +400,11 @@ def sign_decision(
         if "decision_hash" not in req.artifact:
             raise HTTPException(status_code=400, detail="decision_hash required")
         signer = _issuer_signer_from_env()
+        if signer is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Issuer signing key required via SCOPE_ISSUER_SIGNING_KEY",
+            )
         engine = get_engine()
         engine.validate_decision(req.artifact)
         signed = engine.sign_decision(req.artifact, signer)
@@ -380,13 +421,13 @@ def sign_decision(
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/review-sessions", dependencies=[Depends(_require_auth)])
+@app.post("/v0/review-sessions", dependencies=[Depends(_perm("sessions:create"))])
 def create_review_session(req: ReviewSessionCreateRequest) -> dict[str, Any]:
     session = get_engine().create_review_session(req.packet, quorum_policy=req.quorum_policy)
     return session.to_artifact()
 
 
-@app.get("/v0/review-sessions/{session_id}", dependencies=[Depends(_require_auth)])
+@app.get("/v0/review-sessions/{session_id}", dependencies=[Depends(_perm("sessions:create"))])
 def get_review_session(session_id: str) -> dict[str, Any]:
     try:
         return get_engine().session_status(session_id)
@@ -394,14 +435,27 @@ def get_review_session(session_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@app.post("/v0/review-sessions/{session_id}/votes", dependencies=[Depends(_require_auth)])
-def submit_review_vote(session_id: str, req: ReviewSessionVoteRequest) -> dict[str, Any]:
+@app.post("/v0/review-sessions/{session_id}/votes", dependencies=[Depends(_perm("sessions:vote"))])
+def submit_review_vote(
+    session_id: str,
+    req: ReviewSessionVoteRequest,
+    principal: AuthenticatedPrincipal = Depends(_perm("sessions:vote")),
+) -> dict[str, Any]:
     try:
+        reviewer = req.reviewer
+        if principal.identity_source in ("oidc_jwt", "saml_assertion"):
+            reviewer = bind_reviewer_to_principal(
+                req.reviewer, principal, allow_service_delegation=False
+            )
+        elif principal.identity_source == "service_identity":
+            reviewer = bind_reviewer_to_principal(
+                req.reviewer, principal, allow_service_delegation=True
+            )
         session = get_engine().get_review_session(session_id, req.packet)
         decision = get_engine().submit_session_decision(
             session,
             req.packet,
-            req.reviewer,
+            reviewer,
             req.decision,
             replace_vote=req.replace_vote,
         )
@@ -410,29 +464,36 @@ def submit_review_vote(session_id: str, req: ReviewSessionVoteRequest) -> dict[s
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/review-sessions/{session_id}/grants", dependencies=[Depends(_require_auth)])
+@app.post("/v0/review-sessions/{session_id}/grants", dependencies=[Depends(_perm("grants:issue"))])
 def issue_grant_from_session(session_id: str, req: ReviewSessionGrantRequest) -> dict[str, Any]:
     try:
         session = get_engine().get_review_session(session_id, req.packet)
-        return get_engine().issue_grant_from_session(session, req.packet, req.decisions)
+        signer = _issuer_signer_from_env()
+        return get_engine().issue_grant_from_session(
+            session, req.packet, req.decisions, issuer_signer=signer
+        )
     except Exception as exc:
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/grants", dependencies=[Depends(_require_auth)])
+@app.post("/v0/grants", dependencies=[Depends(_perm("grants:issue"))])
 def issue_grant(req: GrantIssueRequest) -> dict[str, Any]:
+    """Issue an issuer-signed grant. Issuer key comes from server config only."""
     try:
-        return get_engine().issue_grant(req.packet, req.decision)
+        signer = _issuer_signer_from_env()
+        return get_engine().issue_grant(
+            req.packet, req.decision, issuer_signer=signer
+        )
     except Exception as exc:
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/grants/check", dependencies=[Depends(_require_auth)])
+@app.post("/v0/grants/check", dependencies=[Depends(_perm("grants:check"))])
 def check_grant(req: GrantCheckRequest) -> dict[str, Any]:
     return get_engine().check_grant_detailed(req.grant, req.requested_tool, req.context)
 
 
-@app.post("/v0/grants/revoke", dependencies=[Depends(_require_auth)])
+@app.post("/v0/grants/revoke", dependencies=[Depends(_perm("grants:revoke"))])
 def revoke_grant(req: GrantRevokeRequest) -> dict[str, Any]:
     return get_engine().revoke_grant(
         req.grant_id,
@@ -441,17 +502,17 @@ def revoke_grant(req: GrantRevokeRequest) -> dict[str, Any]:
     )
 
 
-@app.get("/v0/grants/{grant_id}/status", dependencies=[Depends(_require_auth)])
+@app.get("/v0/grants/{grant_id}/status", dependencies=[Depends(_perm("grants:check"))])
 def grant_status(grant_id: str) -> dict[str, Any]:
     return get_engine().grant_status(grant_id)
 
 
-@app.post("/v0/grants/sign", dependencies=[Depends(_require_auth)])
+@app.post("/v0/grants/sign", dependencies=[Depends(_perm("grants:issue"))])
 def sign_grant(
     req: SignRequest,
-    principal: AuthenticatedPrincipal = Depends(_require_auth),
+    principal: AuthenticatedPrincipal = Depends(_perm("grants:issue")),
 ) -> dict[str, Any]:
-    """Sign a validated grant with the institutional issuer key (not reviewer keys)."""
+    """Deprecated: POST /grants already issuer-signs. Kept for transitional clients."""
     try:
         if req.artifact_type != "grant" and "grant_id" not in req.artifact:
             raise HTTPException(
@@ -476,7 +537,7 @@ def sign_grant(
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/verify", dependencies=[Depends(_require_auth)])
+@app.post("/v0/verify", dependencies=[Depends(_perm("verify:run"))])
 def verify_artifact(req: VerifyRequest) -> dict[str, bool]:
     try:
         engine = get_engine()
@@ -504,12 +565,12 @@ def verify_artifact(req: VerifyRequest) -> dict[str, bool]:
         raise _http_error(exc) from exc
 
 
-@app.get("/v0/quality", dependencies=[Depends(_require_auth)])
+@app.get("/v0/quality", dependencies=[Depends(_perm("verify:run"))])
 def quality() -> dict[str, Any]:
     return get_engine().quality_report()
 
 
-@app.post("/v0/akta/review", dependencies=[Depends(_require_auth)])
+@app.post("/v0/akta/review", dependencies=[Depends(_perm("packets:create"))])
 def akta_review(req: AktaReviewRequest) -> dict[str, Any]:
     from scope.akta_review import run_akta_review
 
@@ -518,7 +579,19 @@ def akta_review(req: AktaReviewRequest) -> dict[str, Any]:
             os.environ.get("SCOPE_ARTIFACT_STORE_ROOT")
             or tempfile.mkdtemp(prefix="scope-artifacts-")
         )
-        out_dir = store_root / (req.artifact_store_id or "akta-review")
+        # Server-controlled store IDs only — reject path traversal / absolute paths.
+        store_id = req.artifact_store_id or "akta-review"
+        if (
+            "/" in store_id
+            or "\\" in store_id
+            or ".." in store_id
+            or store_id.startswith((".", "~"))
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="artifact_store_id must be a sanitized server-controlled identifier",
+            )
+        out_dir = store_root / store_id
         out_dir.mkdir(parents=True, exist_ok=True)
         import json
 
@@ -554,7 +627,7 @@ def akta_review(req: AktaReviewRequest) -> dict[str, Any]:
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/review-queue", dependencies=[Depends(_require_auth)])
+@app.post("/v0/review-queue", dependencies=[Depends(_perm("queues:write"))])
 def create_review_queue(req: ReviewQueueCreateRequest) -> dict[str, Any]:
     engine = get_engine()
     entry = engine.create_review_queue(
@@ -566,9 +639,10 @@ def create_review_queue(req: ReviewQueueCreateRequest) -> dict[str, Any]:
     return entry.status_summary()
 
 
-@app.get("/v0/review-queue", dependencies=[Depends(_require_auth)])
-def list_review_queue(queue_dir: str | None = None) -> dict[str, Any]:
-    return get_engine().review_queue_status(queue_dir=queue_dir)
+@app.get("/v0/review-queue", dependencies=[Depends(_perm("queues:read"))])
+def list_review_queue() -> dict[str, Any]:
+    # queue_dir query params removed — resolve via server-controlled storage only.
+    return get_engine().review_queue_status(queue_dir=None)
 
 
 def _find_queue_path(queue_id: str, queue_dir: str | None = None) -> Path:
@@ -587,20 +661,30 @@ def _find_queue_path(queue_id: str, queue_dir: str | None = None) -> Path:
     raise HTTPException(status_code=404, detail=f"Queue {queue_id} not found")
 
 
-@app.post("/v0/review-queue/{queue_id}/assign", dependencies=[Depends(_require_auth)])
+@app.post("/v0/review-queue/{queue_id}/assign", dependencies=[Depends(_perm("queues:write"))])
 def assign_review_queue(
     queue_id: str,
     req: ReviewQueueAssignRequest,
+    principal: AuthenticatedPrincipal = Depends(_perm("queues:write")),
     queue_dir: str | None = None,
 ) -> dict[str, Any]:
     from scope.review_queue import ReviewQueue
 
     path = _find_queue_path(queue_id, queue_dir)
-    get_engine().assign_review_queue(path, req.reviewer)
+    reviewer = req.reviewer
+    if principal.identity_source in ("oidc_jwt", "saml_assertion"):
+        reviewer = bind_reviewer_to_principal(
+            req.reviewer, principal, allow_service_delegation=False
+        )
+    elif principal.identity_source == "service_identity":
+        reviewer = bind_reviewer_to_principal(
+            req.reviewer, principal, allow_service_delegation=True
+        )
+    get_engine().assign_review_queue(path, reviewer)
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/decide", dependencies=[Depends(_require_auth)])
+@app.post("/v0/review-queue/{queue_id}/decide", dependencies=[Depends(_perm("queues:write"))])
 def decide_review_queue(
     queue_id: str,
     req: ReviewQueueDecideRequest,
@@ -613,7 +697,7 @@ def decide_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/grant", dependencies=[Depends(_require_auth)])
+@app.post("/v0/review-queue/{queue_id}/grant", dependencies=[Depends(_perm("queues:write"))])
 def grant_review_queue(
     queue_id: str,
     req: ReviewQueueGrantRequest,
@@ -626,7 +710,7 @@ def grant_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/close", dependencies=[Depends(_require_auth)])
+@app.post("/v0/review-queue/{queue_id}/close", dependencies=[Depends(_perm("queues:write"))])
 def close_review_queue(
     queue_id: str,
     req: ReviewQueueCloseRequest,
@@ -639,7 +723,7 @@ def close_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/in-review", dependencies=[Depends(_require_auth)])
+@app.post("/v0/review-queue/{queue_id}/in-review", dependencies=[Depends(_perm("queues:write"))])
 def in_review_review_queue(
     queue_id: str,
     queue_dir: str | None = None,
@@ -653,7 +737,7 @@ def in_review_review_queue(
 
 @app.post(
     "/v0/review-queue/{queue_id}/needs-information",
-    dependencies=[Depends(_require_auth)],
+    dependencies=[Depends(_perm("queues:write"))],
 )
 def needs_information_review_queue(
     queue_id: str,
@@ -669,7 +753,7 @@ def needs_information_review_queue(
 
 @app.post(
     "/v0/review-queue/{queue_id}/information-received",
-    dependencies=[Depends(_require_auth)],
+    dependencies=[Depends(_perm("queues:write"))],
 )
 def information_received_review_queue(
     queue_id: str,
@@ -682,7 +766,7 @@ def information_received_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/reopen", dependencies=[Depends(_require_auth)])
+@app.post("/v0/review-queue/{queue_id}/reopen", dependencies=[Depends(_perm("queues:write"))])
 def reopen_review_queue(
     queue_id: str,
     queue_dir: str | None = None,
@@ -694,7 +778,7 @@ def reopen_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/expire", dependencies=[Depends(_require_auth)])
+@app.post("/v0/review-queue/{queue_id}/expire", dependencies=[Depends(_perm("queues:write"))])
 def expire_review_queue(
     queue_id: str,
     queue_dir: str | None = None,
@@ -706,7 +790,7 @@ def expire_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/cancel", dependencies=[Depends(_require_auth)])
+@app.post("/v0/review-queue/{queue_id}/cancel", dependencies=[Depends(_perm("queues:write"))])
 def cancel_review_queue(
     queue_id: str,
     req: ReviewQueueCancelRequest,
@@ -719,20 +803,30 @@ def cancel_review_queue(
     return ReviewQueue.load(path).status_summary()
 
 
-@app.post("/v0/review-queue/{queue_id}/escalate", dependencies=[Depends(_require_auth)])
+@app.post("/v0/review-queue/{queue_id}/escalate", dependencies=[Depends(_perm("queues:write"))])
 def escalate_review_queue_entry(
     queue_id: str,
     req: ReviewQueueEscalateEntryRequest,
+    principal: AuthenticatedPrincipal = Depends(_perm("queues:write")),
     queue_dir: str | None = None,
 ) -> dict[str, Any]:
     from scope.review_queue import ReviewQueue
 
     path = _find_queue_path(queue_id, queue_dir)
+    reviewer = req.reviewer
+    if principal.identity_source in ("oidc_jwt", "saml_assertion"):
+        reviewer = bind_reviewer_to_principal(
+            req.reviewer, principal, allow_service_delegation=False
+        )
+    elif principal.identity_source == "service_identity":
+        reviewer = bind_reviewer_to_principal(
+            req.reviewer, principal, allow_service_delegation=True
+        )
     get_engine().escalate_review_queue_entry(
         path,
-        req.reviewer,
+        reviewer,
         reason=req.reason,
-        actor_id=req.actor_id,
+        actor_id=principal.caller_id,
     )
     return ReviewQueue.load(path).status_summary()
 
@@ -741,14 +835,14 @@ def _policy_dir() -> Path:
     return Path(get_engine().policy.policy_dir)
 
 
-@app.get("/v0/keys", dependencies=[Depends(_require_auth)])
+@app.get("/v0/keys", dependencies=[Depends(_perm("keys:admin"))])
 def list_keys() -> dict[str, Any]:
     from scope.key_registry import verify_registry_integrity
 
     return verify_registry_integrity(_policy_dir())
 
 
-@app.post("/v0/keys/register", dependencies=[Depends(_require_auth)])
+@app.post("/v0/keys/register", dependencies=[Depends(_perm("keys:admin"))])
 def register_key(req: KeyRegisterRequest) -> dict[str, Any]:
     from scope.key_registry import register_reviewer_key
 
@@ -777,7 +871,7 @@ def register_key(req: KeyRegisterRequest) -> dict[str, Any]:
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/keys/verify-registry", dependencies=[Depends(_require_auth)])
+@app.post("/v0/keys/verify-registry", dependencies=[Depends(_perm("keys:admin"))])
 def verify_key_registry(req: KeyVerifyRegistryRequest) -> dict[str, Any]:
     from scope.key_registry import verify_decision_against_registry
 
@@ -787,14 +881,14 @@ def verify_key_registry(req: KeyVerifyRegistryRequest) -> dict[str, Any]:
         raise _http_error(exc) from exc
 
 
-@app.post("/v0/export/pf", dependencies=[Depends(_require_auth)])
+@app.post("/v0/export/pf", dependencies=[Depends(_perm("export:write"))])
 def export_pf(grant: dict[str, Any]) -> dict[str, Any]:
     from adapters.pf_core.export_obligation import export_pf_obligation
 
     return export_pf_obligation(grant)
 
 
-@app.post("/v0/export/pf/validate", dependencies=[Depends(_require_auth)])
+@app.post("/v0/export/pf/validate", dependencies=[Depends(_perm("export:write"))])
 def validate_pf_export_endpoint(body: dict[str, Any]) -> dict[str, str]:
     from adapters.pf_core.export_obligation import export_pf_obligation, validate_pf_export
 
@@ -805,7 +899,7 @@ def validate_pf_export_endpoint(body: dict[str, Any]) -> dict[str, str]:
     return {"status": "valid"}
 
 
-@app.post("/v0/export/pcs", dependencies=[Depends(_require_auth)])
+@app.post("/v0/export/pcs", dependencies=[Depends(_perm("export:write"))])
 def export_pcs(req: PcsExportRequest) -> dict[str, str]:
     from adapters.pcs.export_artifact import export_pcs_artifact, validate_pcs_export
 
@@ -827,7 +921,7 @@ def export_pcs(req: PcsExportRequest) -> dict[str, str]:
     return {"path": str(tmp), "validated": str(req.run_validation).lower()}
 
 
-@app.post("/v0/export/pcs/validate", dependencies=[Depends(_require_auth)])
+@app.post("/v0/export/pcs/validate", dependencies=[Depends(_perm("export:write"))])
 def validate_pcs_export_endpoint(body: dict[str, Any]) -> dict[str, str]:
     from adapters.pcs.export_artifact import export_pcs_artifact, validate_pcs_export
 
@@ -848,21 +942,21 @@ def validate_pcs_export_endpoint(body: dict[str, Any]) -> dict[str, str]:
     return {"status": "valid", "path": str(tmp)}
 
 
-@app.post("/v0/ledger/violations", dependencies=[Depends(_require_auth)])
+@app.post("/v0/ledger/violations", dependencies=[Depends(_perm("ledger:write"))])
 def record_ledger_violation(req: LedgerViolationRequest) -> dict[str, Any]:
     return get_engine().record_runtime_violation(
         req.grant_id, tool=req.tool, reason=req.reason
     )
 
 
-@app.post("/v0/ledger/expiration", dependencies=[Depends(_require_auth)])
+@app.post("/v0/ledger/expiration", dependencies=[Depends(_perm("ledger:write"))])
 def record_ledger_expiration(req: LedgerExpirationRequest) -> dict[str, Any]:
     return get_engine().record_grant_expiration(
         req.grant_id, reason=req.reason, packet_id=req.packet_id
     )
 
 
-@app.post("/v0/identity/verify-token", dependencies=[Depends(_require_auth)])
+@app.post("/v0/identity/verify-token", dependencies=[Depends(_perm("identity:verify"))])
 def verify_identity_token(req: IdentityVerifyRequest) -> dict[str, Any]:
     from scope.identity import verify_token_from_env
 
@@ -873,7 +967,7 @@ def verify_identity_token(req: IdentityVerifyRequest) -> dict[str, Any]:
     }
 
 
-@app.post("/v0/review-queue/escalate", dependencies=[Depends(_require_auth)])
+@app.post("/v0/review-queue/escalate", dependencies=[Depends(_perm("queues:write"))])
 def escalate_review_queue(
     queue_dir: str | None = None,
     dry_run: bool = False,
