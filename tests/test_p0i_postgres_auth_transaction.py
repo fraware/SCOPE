@@ -1,15 +1,15 @@
 """P0-I: PostgreSQL persist_auth_transaction parity.
 
-Live DB tests skip cleanly when SCOPE_LEDGER_DATABASE_URL is unset.
+Live DB tests skip cleanly when SCOPE_LEDGER_DATABASE_URL / SCOPE_POSTGRES_URL
+is unset, unless the institutional CI profile requires live Postgres.
 Schema presence is always asserted (no live certification claim).
 """
 
 from __future__ import annotations
 
-import os
-
 import pytest
 
+from scope.config import ledger_database_url, live_postgres_required
 from scope.hash import attach_hash
 from scope.postgres_ledger import SCHEMA_SQL, PostgresScopeLedger
 
@@ -47,15 +47,23 @@ def _grant(gid: str = "SCOPE-GRANT-PG-1") -> dict:
 
 
 def _connect_or_skip() -> PostgresScopeLedger:
-    dsn = os.environ.get("SCOPE_LEDGER_DATABASE_URL")
+    dsn = ledger_database_url()
     if not dsn:
+        if live_postgres_required():
+            pytest.fail(
+                "Institutional profile requires SCOPE_LEDGER_DATABASE_URL "
+                "or SCOPE_POSTGRES_URL"
+            )
         pytest.skip("Live Postgres not configured (SCOPE_LEDGER_DATABASE_URL unset)")
     try:
         return PostgresScopeLedger(dsn, tenant_id="p0i-test")
     except Exception as exc:  # pragma: no cover - environment dependent
+        if live_postgres_required():
+            pytest.fail(f"Postgres required but unavailable: {exc}")
         pytest.skip(f"Postgres unavailable: {exc}")
 
 
+@pytest.mark.live_postgres
 def test_postgres_persist_auth_transaction_atomic_commit() -> None:
     ledger = _connect_or_skip()
     try:
@@ -68,6 +76,7 @@ def test_postgres_persist_auth_transaction_atomic_commit() -> None:
         ledger.close()
 
 
+@pytest.mark.live_postgres
 def test_postgres_persist_auth_transaction_rollback_on_failure(monkeypatch) -> None:
     ledger = _connect_or_skip()
     import scope.postgres_ledger as mod

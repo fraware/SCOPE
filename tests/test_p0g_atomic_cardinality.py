@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -76,6 +75,9 @@ def test_engine_check_grant_atomic_single_use(tmp_path: Path) -> None:
     )
     grant = engine.issue_grant(packet, decision, constraints={"single_use": True})
     # Force single-use cardinality on the runtime envelope for this test.
+    from scope.grant_finalizer import thaw_grant
+
+    grant = thaw_grant(grant)
     auth = dict(grant.get("authorization") or {})
     env = dict(auth.get("authorization_envelope") or {})
     env["cardinality"] = {"mode": "single", "maximum_uses": 1}
@@ -100,19 +102,26 @@ def test_engine_check_grant_atomic_single_use(tmp_path: Path) -> None:
     assert engine.ledger.grant_use_count(grant["grant_id"]) == 1
 
 
-@pytest.mark.skipif(
-    not os.environ.get("SCOPE_LEDGER_DATABASE_URL"),
-    reason="Live Postgres not configured (SCOPE_LEDGER_DATABASE_URL unset)",
-)
+@pytest.mark.live_postgres
 def test_postgres_try_consume_no_overconsumption_concurrent() -> None:
+    from scope.config import ledger_database_url, live_postgres_required
     from scope.postgres_ledger import PostgresScopeLedger
 
-    dsn = os.environ["SCOPE_LEDGER_DATABASE_URL"]
+    dsn = ledger_database_url()
+    if not dsn:
+        if live_postgres_required():
+            pytest.fail(
+                "Institutional profile requires SCOPE_LEDGER_DATABASE_URL "
+                "or SCOPE_POSTGRES_URL"
+            )
+        pytest.skip("Live Postgres not configured (SCOPE_LEDGER_DATABASE_URL unset)")
     try:
         ledgers = [
             PostgresScopeLedger(dsn, tenant_id="p0g-card") for _ in range(4)
         ]
     except Exception as exc:  # pragma: no cover
+        if live_postgres_required():
+            pytest.fail(f"Postgres required but unavailable: {exc}")
         pytest.skip(f"Postgres unavailable: {exc}")
 
     grant_id = "SCOPE-GRANT-PG-CARD-1"

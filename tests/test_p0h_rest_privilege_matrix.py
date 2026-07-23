@@ -1,4 +1,4 @@
-"""P0-H: REST privilege-escalation, cross-tenant, and impersonation matrix."""
+"""P0-H / WS10: REST privilege-escalation, cross-tenant, and full permission matrix."""
 
 from __future__ import annotations
 
@@ -66,8 +66,8 @@ def _install_principal(monkeypatch, principal: AuthenticatedPrincipal) -> None:
     )
 
 
-# Every mutating REST endpoint and its required permission.
-MUTATING_MATRIX: list[tuple[str, str, str, dict[str, Any]]] = [
+# Full matrix: every non-health endpoint and its required permission.
+ENDPOINT_MATRIX: list[tuple[str, str, str, dict[str, Any] | None]] = [
     ("POST", "/v0/packets", "packets:create", {"akta_record": {}, "akta_trigger": {}}),
     ("POST", "/v0/packets/validate", "packets:create", {"packet_id": "x"}),
     (
@@ -93,6 +93,7 @@ MUTATING_MATRIX: list[tuple[str, str, str, dict[str, Any]]] = [
         {"artifact_type": "decision", "artifact": {"decision_id": "d", "decision_hash": "h"}},
     ),
     ("POST", "/v0/review-sessions", "sessions:create", {"packet": {"packet_id": "x"}}),
+    ("GET", "/v0/review-sessions/sess-1", "sessions:create", None),
     (
         "POST",
         "/v0/review-sessions/sess-1/votes",
@@ -119,18 +120,46 @@ MUTATING_MATRIX: list[tuple[str, str, str, dict[str, Any]]] = [
         "POST",
         "/v0/grants/check",
         "grants:check",
+        {
+            "grant_id": "g",
+            "action": {"requested_tool": "t", "family": "protocol", "operation": "draft"},
+        },
+    ),
+    (
+        "POST",
+        "/v0/admin/grants/verify",
+        "grants:admin",
         {"grant": {"grant_id": "g"}, "requested_tool": "t"},
     ),
     ("POST", "/v0/grants/revoke", "grants:revoke", {"grant_id": "g", "reason": "test"}),
+    ("GET", "/v0/grants/g1/status", "grants:check", None),
     (
         "POST",
         "/v0/grants/sign",
         "grants:issue",
         {"artifact_type": "grant", "artifact": {"grant_id": "g", "grant_hash": "h"}},
     ),
-    ("POST", "/v0/verify", "verify:run", {"packet": {}, "decision": {}, "grant": {}}),
-    ("POST", "/v0/akta/review", "packets:create", {"record": {}, "trigger": {}}),
+    (
+        "POST",
+        "/v0/verify",
+        "verify:run",
+        {"artifact": {}, "artifact_type": "decision", "public_key_id": "k"},
+    ),
+    ("GET", "/v0/quality", "verify:run", None),
+    (
+        "POST",
+        "/v0/akta/review",
+        "packets:create",
+        {
+            "akta_record": {},
+            "akta_trigger": {},
+            "grant_scope": "protocol_draft",
+            "reviewer": {"reviewer_id": "alice", "role": "protocol_owner"},
+            "decision_rationale": "x",
+        },
+    ),
     ("POST", "/v0/review-queue", "queues:write", {"packet": {"packet_id": "x"}}),
+    ("GET", "/v0/review-queue", "queues:read", None),
     (
         "POST",
         "/v0/review-queue/q1/assign",
@@ -153,6 +182,7 @@ MUTATING_MATRIX: list[tuple[str, str, str, dict[str, Any]]] = [
         {"reviewer": {"reviewer_id": "alice", "role": "protocol_owner"}, "reason": "up"},
     ),
     ("POST", "/v0/review-queue/escalate", "queues:write", {}),
+    ("GET", "/v0/keys", "keys:admin", None),
     ("POST", "/v0/keys/register", "keys:admin", {"reviewer_id": "r", "public_key_id": "k"}),
     ("POST", "/v0/keys/verify-registry", "keys:admin", {"decision": {}}),
     ("POST", "/v0/export/pf", "export:write", {"grant_id": "g", "authorization": {}}),
@@ -169,22 +199,34 @@ MUTATING_MATRIX: list[tuple[str, str, str, dict[str, Any]]] = [
         "export:write",
         {"packet": {}, "decision": {}, "grant": {}},
     ),
-    ("POST", "/v0/ledger/violations", "ledger:write", {}),
-    ("POST", "/v0/ledger/expiration", "ledger:write", {}),
+    (
+        "POST",
+        "/v0/ledger/violations",
+        "ledger:write",
+        {"grant_id": "g", "tool": "t", "reason": "x"},
+    ),
+    (
+        "POST",
+        "/v0/ledger/expiration",
+        "ledger:write",
+        {"grant_id": "g", "reason": "x"},
+    ),
     ("POST", "/v0/identity/verify-token", "identity:verify", {"token": "x"}),
 ]
 
 
-@pytest.mark.parametrize("method,path,permission,body", MUTATING_MATRIX)
-def test_mutating_endpoint_denies_without_permission(
+@pytest.mark.parametrize("method,path,permission,body", ENDPOINT_MATRIX)
+def test_endpoint_denies_without_permission(
     client, monkeypatch, method, path, permission, body
 ):
-    # Intentionally omit the required permission.
     wrong = ["packets:create"] if permission != "packets:create" else ["grants:check"]
     _install_principal(monkeypatch, _principal(permissions=wrong))
-    resp = client.request(method, path, json=body)
+    kwargs: dict[str, Any] = {}
+    if body is not None:
+        kwargs["json"] = body
+    resp = client.request(method, path, **kwargs)
     assert resp.status_code == 403, (
-        f"{path} expected 403 for missing '{permission}', "
+        f"{method} {path} expected 403 for missing '{permission}', "
         f"got {resp.status_code}: {resp.text}"
     )
 
@@ -286,6 +328,7 @@ def test_service_identity_may_delegate_reviewer():
         allow_service_delegation=True,
     )
     assert bound["reviewer_id"] == "bob"
+    assert "credential_evidence" in bound
 
 
 def test_cross_tenant_header_spoof_ignored(client, monkeypatch):
@@ -313,3 +356,33 @@ def test_cross_tenant_header_spoof_ignored(client, monkeypatch):
     assert resp.status_code == 200
     assert captured["principal"].tenant_id == "tenant-a"
     assert captured["principal"].caller_id == "alice"
+
+
+def test_decision_sign_refuses_issuer_key_as_reviewer(client, monkeypatch, tmp_path):
+    """Reviewer decisions must use registered reviewer keys, not SCOPE issuer key."""
+    from scope.signing import Ed25519Signer
+
+    issuer_key = tmp_path / "issuer.pem"
+    issuer_pub = tmp_path / "issuer.pub"
+    Ed25519Signer.generate_keypair(issuer_key, issuer_pub)
+    monkeypatch.setenv("SCOPE_ISSUER_SIGNING_KEY", str(issuer_key))
+    monkeypatch.delenv("SCOPE_REVIEWER_SIGNING_KEY_MAP", raising=False)
+    _install_principal(
+        monkeypatch,
+        _principal(caller_id="alice", permissions=["packets:create", "decisions:submit", "decisions:sign"]),
+    )
+    packet = client.post("/v0/packets", json=_packet_payload()).json()
+    decision = client.post(
+        "/v0/decisions",
+        json={
+            "packet": packet,
+            "reviewer": {"reviewer_id": "alice", "role": "protocol_owner"},
+            "decision": _load("decision.json"),
+        },
+    ).json()
+    resp = client.post(
+        "/v0/decisions/sign",
+        json={"artifact": decision, "artifact_type": "decision"},
+    )
+    assert resp.status_code == 400
+    assert "registered reviewer signing key" in resp.text.lower()
