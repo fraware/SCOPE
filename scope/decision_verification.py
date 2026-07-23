@@ -12,7 +12,15 @@ import jsonschema
 from scope.config import is_production_mode
 from scope.errors import GrantValidationError, ScopeValidationError
 from scope.hash import compute_hash, verify_hash
+from scope.institutional_identity import (
+    DirectoryIdentityResolver,
+    InstitutionalIdentityResolver,
+    VerifiedInstitutionalReviewer,
+    default_identity_resolver,
+    load_delegations_file,
+)
 from scope.policy import PolicyStore
+from scope.rbac import resolve_effective_roles_with_provenance
 from scope.signing import Ed25519PublicVerifier, verify_artifact_signature
 from scope.signing_assurance import (
     check_minimum_signing_assurance,
@@ -44,6 +52,7 @@ class VerifiedDecision:
     verified_policy_manifest_hash: str
     verification_timestamp: str
     steps_completed: tuple[str, ...] = field(default_factory=tuple)
+    verified_institutional_reviewer: VerifiedInstitutionalReviewer | None = None
 
     @property
     def decision_id(self) -> str:
@@ -74,6 +83,7 @@ VERIFICATION_STEPS = (
     "public_key_resolution",
     "reviewer_key_binding",
     "key_status_revocation",
+    "institutional_identity",
     "identity_assurance",
     "signing_assurance",
     "authority_policy",
@@ -151,93 +161,6 @@ def _resolve_public_key_path(
     )
 
 
-def _reconstruct_identity_assurance(
-    decision: dict[str, Any],
-    policy: PolicyStore,
-    *,
-    registry_entry: dict[str, Any] | None,
-    signature_verified: bool,
-) -> tuple[str, tuple[str, ...]]:
-    """
-    Reconstruct IAL and roles from trusted sources — never trust provenance self-claims.
-    """
-    from scope.identity_assurance import IAL0, IAL1, IAL2, IAL3, IAL4
-
-    reviewer = decision.get("reviewer") or {}
-    reviewer_id = str(reviewer.get("reviewer_id") or "")
-    claimed_role = str(reviewer.get("role") or "")
-    roles: list[str] = []
-
-    # Role directory / RBAC
-    role_def = policy.reviewer_roles.get(claimed_role) if claimed_role else None
-    if role_def is not None:
-        roles.append(claimed_role)
-    elif claimed_role:
-        raise DecisionVerificationError(
-            "identity_assurance",
-            f"Reviewer role '{claimed_role}' not present in institutional role directory",
-        )
-
-    # Key registry binding implies at least IAL1 when signature verified
-    ial = IAL0
-    if signature_verified and registry_entry is not None:
-        ial = IAL1
-        status = str(registry_entry.get("status", "active")).lower()
-        if status in ("revoked", "disabled", "compromised"):
-            raise DecisionVerificationError(
-                "identity_assurance",
-                f"Reviewer key for {reviewer_id} is {status}",
-            )
-        # Institutional registry may declare assurance floor
-        declared = registry_entry.get("identity_assurance_floor")
-        if declared in (IAL2, IAL3, IAL4) and IAL_RANK_SAFE(declared) > IAL_RANK_SAFE(ial):
-            ial = str(declared)
-
-    # OIDC / token-bound identity when present on decision verification context
-    token_claims = decision.get("_verified_identity_claims")
-    if isinstance(token_claims, dict) and token_claims:
-        token_role = str(token_claims.get("role") or token_claims.get("scope_role") or "")
-        if token_role and claimed_role and token_role != claimed_role:
-            raise DecisionVerificationError(
-                "identity_assurance",
-                f"Reviewer role '{claimed_role}' inconsistent with token role '{token_role}'",
-            )
-        if token_role and token_role not in roles:
-            if token_role in policy.reviewer_roles:
-                roles.append(token_role)
-        ial = IAL2
-        # Org RBAC elevation
-        if role_def and (policy.policy_dir / "org_rbac.yaml").exists():
-            ial = IAL3
-        delegation_id = token_claims.get("delegation_id") or decision.get("delegation_id")
-        if delegation_id:
-            # Delegation registry check
-            delegations = getattr(policy, "delegations", None) or {}
-            entry = delegations.get(str(delegation_id)) if isinstance(delegations, dict) else None
-            if entry is None and (policy.policy_dir / "delegations.yaml").exists():
-                import yaml
-
-                data = yaml.safe_load(
-                    (policy.policy_dir / "delegations.yaml").read_text(encoding="utf-8")
-                ) or {}
-                entry = (data.get("delegations") or {}).get(str(delegation_id))
-            if entry is None:
-                raise DecisionVerificationError(
-                    "identity_assurance",
-                    f"Delegation {delegation_id} not found in registry",
-                )
-            if str(entry.get("status", "active")).lower() in ("expired", "revoked"):
-                raise DecisionVerificationError(
-                    "identity_assurance",
-                    f"Delegation {delegation_id} is {entry.get('status')}",
-                )
-            ial = IAL4
-
-    if not roles and claimed_role:
-        roles = [claimed_role]
-    return ial, tuple(roles)
-
-
 def IAL_RANK_SAFE(level: str) -> int:
     from scope.identity_assurance import IAL_RANK
 
@@ -304,6 +227,233 @@ def require_policy_minimum_ial(
         )
 
 
+def _untrusted_embedded_claims(decision: dict[str, Any]) -> dict[str, Any]:
+    """Extract embedded identity claims for audit — never treat as authority."""
+    reviewer = decision.get("reviewer") or {}
+    provenance = decision.get("provenance") or {}
+    return {
+        "reviewer_id": reviewer.get("reviewer_id"),
+        "role": reviewer.get("role"),
+        "identity_source": reviewer.get("identity_source") or provenance.get("identity_source"),
+        "identity_assurance_level": provenance.get("identity_assurance_level"),
+        "delegation_id": decision.get("delegation_id") or provenance.get("delegation_id"),
+    }
+
+
+def _resolve_institutional_reviewer(
+    decision: dict[str, Any],
+    policy: PolicyStore,
+    *,
+    registry_entry: dict[str, Any] | None,
+    identity_resolver: InstitutionalIdentityResolver | None,
+    expected_tenant_id: str | None,
+) -> VerifiedInstitutionalReviewer:
+    """
+    Resolve institutional identity via pluggable resolver.
+
+    Decision-embedded identity claims are untrusted without resolver confirmation.
+    Reviewer-key possession alone does not establish institutional role.
+    """
+    reviewer = decision.get("reviewer") or {}
+    reviewer_id = str(reviewer.get("reviewer_id") or "")
+    claimed_role = str(reviewer.get("role") or "")
+    # Prefer externally verified claims attached by the auth layer; ignore
+    # self-declared provenance role/IAL as authority evidence.
+    token_claims = decision.get("_verified_identity_claims")
+    claims = dict(token_claims) if isinstance(token_claims, dict) else None
+
+    resolver = identity_resolver or default_identity_resolver(
+        policy.policy_dir,
+        tenant_id=expected_tenant_id,
+    )
+    try:
+        # Do not pass expected_tenant_id as resolve tenant_id — the resolver must
+        # return directory/registry tenant facts so mismatch checks are meaningful.
+        verified = resolver.resolve(
+            reviewer_id=reviewer_id,
+            claimed_role=claimed_role or None,
+            identity_claims=claims,
+            registry_entry=registry_entry,
+        )
+    except ScopeValidationError as exc:
+        raise DecisionVerificationError("institutional_identity", str(exc)) from exc
+
+    # Reject embedded unverified identity claims that contradict resolver facts.
+    embedded = _untrusted_embedded_claims(decision)
+    if embedded.get("reviewer_id") and str(embedded["reviewer_id"]) != verified.reviewer_id:
+        raise DecisionVerificationError(
+            "institutional_identity",
+            "Embedded reviewer_id claim does not match resolver-confirmed identity",
+        )
+    if expected_tenant_id and verified.tenant_id != expected_tenant_id:
+        raise DecisionVerificationError(
+            "institutional_identity",
+            f"Reviewer tenant {verified.tenant_id!r} does not match expected "
+            f"tenant {expected_tenant_id!r}",
+        )
+    return verified
+
+
+def _enforce_claimed_role_active(
+    claimed_role: str,
+    verified: VerifiedInstitutionalReviewer,
+    *,
+    require_institutional_identity: bool,
+) -> None:
+    if not claimed_role:
+        return
+    if claimed_role in verified.active_roles:
+        return
+    if require_institutional_identity:
+        raise DecisionVerificationError(
+            "institutional_identity",
+            f"Claimed role '{claimed_role}' is not an active institutional role for "
+            f"{verified.reviewer_id} (active={list(verified.active_roles)}). "
+            "Reviewer-key possession alone does not establish institutional role.",
+        )
+
+
+def _check_delegation_scope_and_expiry(
+    decision: dict[str, Any],
+    policy: PolicyStore,
+    verified: VerifiedInstitutionalReviewer,
+    *,
+    claimed_role: str,
+) -> None:
+    """Validate explicit delegation references for scope and expiry."""
+    delegation_id = (
+        decision.get("delegation_id")
+        or (decision.get("provenance") or {}).get("delegation_id")
+        or (decision.get("_verified_identity_claims") or {}).get("delegation_id")
+    )
+    if not delegation_id:
+        # Role may still come from an active org_rbac delegation without an
+        # explicit id on the decision — already validated via active_roles.
+        if claimed_role:
+            info = resolve_effective_roles_with_provenance(
+                verified.reviewer_id,
+                claimed_role,
+                policy.policy_dir,
+            )
+            if info.get("delegation_expired"):
+                raise DecisionVerificationError(
+                    "institutional_identity",
+                    f"Delegation for role '{claimed_role}' has expired",
+                )
+        return
+
+    dlg_id = str(delegation_id)
+    # File-based delegation registry (legacy / explicit)
+    file_delegations = load_delegations_file(policy.policy_dir)
+    entry = (file_delegations.get("delegations") or {}).get(dlg_id)
+    if entry is not None:
+        status = str(entry.get("status", "active")).lower()
+        if status in ("expired", "revoked", "disabled"):
+            raise DecisionVerificationError(
+                "institutional_identity",
+                f"Delegation {dlg_id} is {status}",
+            )
+        return
+
+    if dlg_id not in verified.delegation_ids:
+        # Allow org_rbac-sourced ids that match provenance resolution
+        info = resolve_effective_roles_with_provenance(
+            verified.reviewer_id,
+            claimed_role,
+            policy.policy_dir,
+        )
+        if info.get("delegation_expired"):
+            raise DecisionVerificationError(
+                "institutional_identity",
+                f"Delegation {dlg_id} has expired",
+            )
+        if info.get("delegation_id") and str(info["delegation_id"]) == dlg_id:
+            return
+        if info.get("role_resolution_source") == "delegation":
+            return
+        raise DecisionVerificationError(
+            "institutional_identity",
+            f"Delegation {dlg_id} not found or not active for {verified.reviewer_id}",
+        )
+
+
+def _role_permits_authorization(
+    role: str,
+    policy: PolicyStore,
+    *,
+    approved_scope: str | None,
+    envelope: dict[str, Any] | None,
+    packet: dict[str, Any],
+) -> None:
+    """Assert institutional role permits family/operation/target/environment."""
+    role_def = policy.reviewer_roles.get(role)
+    if role_def is None:
+        raise DecisionVerificationError(
+            "authority_policy",
+            f"Unknown reviewer role '{role}' / revoked institutional role",
+        )
+
+    if approved_scope and not policy.role_can_approve_scope(role, str(approved_scope)):
+        can_approve = role_def.get("can_approve_scopes")
+        if can_approve is not None:
+            raise DecisionVerificationError(
+                "authority_policy",
+                f"Role '{role}' cannot approve scope '{approved_scope}'",
+            )
+
+    if not isinstance(envelope, dict):
+        return
+
+    envelope_family = envelope.get("family")
+    families = role_def.get("can_approve_families")
+    if families is not None and envelope_family and envelope_family not in families:
+        raise DecisionVerificationError(
+            "authority_policy",
+            f"Role '{role}' cannot approve family '{envelope_family}'",
+        )
+
+    operations = role_def.get("can_approve_operations")
+    envelope_op = envelope.get("operation")
+    if operations is not None and envelope_op and envelope_op not in operations:
+        raise DecisionVerificationError(
+            "authority_policy",
+            f"Role '{role}' cannot approve operation '{envelope_op}'",
+        )
+
+    allowed_targets = role_def.get("can_approve_targets")
+    target = envelope.get("target")
+    if allowed_targets is not None and target is not None:
+        target_type = target.get("type") if isinstance(target, dict) else None
+        if target_type and target_type not in allowed_targets:
+            raise DecisionVerificationError(
+                "authority_policy",
+                f"Role '{role}' cannot approve target type '{target_type}'",
+            )
+
+    allowed_envs = role_def.get("can_approve_environments")
+    env = envelope.get("environment") or {}
+    if allowed_envs is not None and isinstance(env, dict) and env:
+        for key, value in env.items():
+            permitted = allowed_envs.get(key) if isinstance(allowed_envs, dict) else None
+            if permitted is not None and value not in permitted:
+                raise DecisionVerificationError(
+                    "authority_policy",
+                    f"Role '{role}' cannot approve environment {key}={value!r}",
+                )
+
+    # Packet / envelope tenant consistency when both declare tenant
+    packet_tenant = (
+        (packet.get("scientific_context") or {}).get("tenant_id")
+        or (packet.get("environment") or {}).get("tenant_id")
+    )
+    env_tenant = env.get("tenant_id") if isinstance(env, dict) else None
+    if packet_tenant and env_tenant and str(packet_tenant) != str(env_tenant):
+        raise DecisionVerificationError(
+            "authority_policy",
+            f"Envelope tenant {env_tenant!r} does not match packet tenant {packet_tenant!r}",
+        )
+
+
 def verify_decision_for_grant(
     decision: dict[str, Any],
     packet: dict[str, Any],
@@ -312,6 +462,8 @@ def verify_decision_for_grant(
     schema: dict[str, Any] | None = None,
     provider_name: str | None = None,
     require_institutional_identity: bool | None = None,
+    identity_resolver: InstitutionalIdentityResolver | None = None,
+    expected_tenant_id: str | None = None,
 ) -> VerifiedDecision:
     """
     Run the mandatory verification pipeline.
@@ -412,13 +564,43 @@ def verify_decision_for_grant(
             )
     completed.append("signature_verification")
 
-    # 8. Identity-assurance — reconstructed, not from provenance self-claims
-    ial, verified_roles = _reconstruct_identity_assurance(
+    # 8. Institutional identity resolution (roles from RBAC / IdP — not self-claims)
+    if require_institutional_identity is None:
+        require_institutional_identity = is_production_mode()
+    packet_tenant = (
+        expected_tenant_id
+        or (packet.get("scientific_context") or {}).get("tenant_id")
+        or ((packet.get("environment") or {}).get("tenant_id") if isinstance(packet.get("environment"), dict) else None)
+    )
+    institutional = _resolve_institutional_reviewer(
         decision,
         policy,
         registry_entry=registry_entry,
-        signature_verified=True,
+        identity_resolver=identity_resolver,
+        expected_tenant_id=str(packet_tenant) if packet_tenant else None,
     )
+    claimed_role = str((decision.get("reviewer") or {}).get("role") or "")
+    _enforce_claimed_role_active(
+        claimed_role,
+        institutional,
+        require_institutional_identity=require_institutional_identity,
+    )
+    completed.append("institutional_identity")
+
+    _check_delegation_scope_and_expiry(
+        decision,
+        policy,
+        institutional,
+        claimed_role=claimed_role,
+    )
+
+    # Verified roles: only roles confirmed by the resolver (never self-declared alone).
+    if claimed_role and claimed_role in institutional.active_roles:
+        verified_roles: tuple[str, ...] = (claimed_role,)
+    else:
+        verified_roles = institutional.active_roles
+
+    ial = institutional.identity_assurance_level
     body = decision.get("decision") or {}
     approved_scope = body.get("approved_scope")
     envelope = body.get("approved_authorization_envelope") or body.get(
@@ -428,6 +610,13 @@ def verify_decision_for_grant(
     if isinstance(envelope, dict):
         envelope_family = envelope.get("family")
     delegated = bool(
+        institutional.delegation_ids
+        and claimed_role
+        and resolve_effective_roles_with_provenance(
+            institutional.reviewer_id, claimed_role, policy.policy_dir
+        ).get("role_resolution_source")
+        == "delegation"
+    ) or bool(
         (decision.get("_verified_identity_claims") or {}).get("delegation_id")
         or decision.get("delegation_id")
     )
@@ -438,16 +627,20 @@ def verify_decision_for_grant(
         envelope_family=str(envelope_family) if envelope_family else None,
         delegated=delegated,
     )
-    if require_institutional_identity is None:
-        require_institutional_identity = is_production_mode()
     if require_institutional_identity:
-        from scope.identity_assurance import is_institutional_assurance
         from scope.config import allow_dev_ial0
+        from scope.identity_assurance import is_institutional_assurance
 
         if not is_institutional_assurance(str(ial)) and not allow_dev_ial0():
             raise DecisionVerificationError(
                 "identity_assurance",
                 f"Identity assurance {ial} insufficient for institutional grant issuance",
+            )
+        if not institutional.active_roles:
+            raise DecisionVerificationError(
+                "institutional_identity",
+                f"Reviewer {reviewer_id} has no active institutional roles "
+                "(key possession alone is insufficient)",
             )
     completed.append("identity_assurance")
 
@@ -466,31 +659,16 @@ def verify_decision_for_grant(
     )
     completed.append("signing_assurance")
 
-    # 10. Authority-policy validation
-    role = verified_roles[0] if verified_roles else (decision.get("reviewer") or {}).get("role")
+    # 10. Authority-policy validation (family/operation/target/environment)
+    role = verified_roles[0] if verified_roles else claimed_role
     if role:
-        role_def = policy.reviewer_roles.get(str(role))
-        if role_def is None:
-            raise DecisionVerificationError(
-                "authority_policy",
-                f"Unknown reviewer role '{role}' / revoked institutional role",
-            )
-        can_approve = role_def.get("can_approve_scopes")
-        if (
-            can_approve is not None
-            and approved_scope
-            and str(approved_scope) not in can_approve
-        ):
-            raise DecisionVerificationError(
-                "authority_policy",
-                f"Role '{role}' cannot approve scope '{approved_scope}'",
-            )
-        families = role_def.get("can_approve_families")
-        if families is not None and envelope_family and envelope_family not in families:
-            raise DecisionVerificationError(
-                "authority_policy",
-                f"Role '{role}' cannot approve family '{envelope_family}'",
-            )
+        _role_permits_authorization(
+            str(role),
+            policy,
+            approved_scope=str(approved_scope) if approved_scope else None,
+            envelope=envelope if isinstance(envelope, dict) else None,
+            packet=packet,
+        )
     if approved_scope:
         from scope.scopes import validate_scope
 
@@ -537,13 +715,24 @@ def verify_decision_for_grant(
     )
     completed.append("decision_packet_linkage")
 
-    # 13. Policy manifest hash
+    # 13. Policy manifest hash — production requires exact declared hash
     manifest = build_authorization_manifest(policy.policy_dir)
     manifest_hash = str(manifest.get("manifest_hash") or "")
     declared_manifest = (decision.get("provenance") or {}).get(
         "authorization_manifest_hash"
     ) or decision.get("authorization_manifest_hash")
-    if declared_manifest and declared_manifest != manifest_hash:
+    if is_production_mode():
+        if not declared_manifest:
+            raise DecisionVerificationError(
+                "policy_manifest",
+                "Decision must declare exact authorization_manifest_hash in production",
+            )
+        if declared_manifest != manifest_hash:
+            raise DecisionVerificationError(
+                "policy_manifest",
+                "policy manifest mismatch between decision and current institutional policy",
+            )
+    elif declared_manifest and declared_manifest != manifest_hash:
         raise DecisionVerificationError(
             "policy_manifest",
             "policy manifest mismatch between decision and current institutional policy",
@@ -559,7 +748,7 @@ def verify_decision_for_grant(
 
     return VerifiedDecision(
         decision=dict(decision),
-        verified_reviewer_id=reviewer_id,
+        verified_reviewer_id=institutional.reviewer_id or reviewer_id,
         verified_roles=verified_roles or ((str(role),) if role else tuple()),
         verified_identity_assurance=str(ial),
         verified_signing_assurance=sal,
@@ -568,6 +757,7 @@ def verify_decision_for_grant(
         verified_policy_manifest_hash=manifest_hash,
         verification_timestamp=_utc_now(),
         steps_completed=tuple(completed),
+        verified_institutional_reviewer=institutional,
     )
 
 
@@ -589,6 +779,7 @@ def make_dev_verified_decision(
     policy_manifest_hash: str = "",
     signing_assurance: str = "SAL0",
     identity_assurance: str = "IAL0",
+    institutional_reviewer: VerifiedInstitutionalReviewer | None = None,
 ) -> VerifiedDecision:
     """Development-only VerifiedDecision constructor (never for production grants)."""
     reviewer = decision.get("reviewer") or {}
@@ -605,4 +796,21 @@ def make_dev_verified_decision(
         verified_policy_manifest_hash=policy_manifest_hash,
         verification_timestamp=_utc_now(),
         steps_completed=("dev_unsigned_acceptance",),
+        verified_institutional_reviewer=institutional_reviewer,
     )
+
+
+# Re-export for callers that previously imported from this module
+__all__ = [
+    "VERIFICATION_STEPS",
+    "DecisionVerificationError",
+    "DirectoryIdentityResolver",
+    "InstitutionalIdentityResolver",
+    "VerifiedDecision",
+    "VerifiedInstitutionalReviewer",
+    "default_identity_resolver",
+    "make_dev_verified_decision",
+    "require_policy_minimum_ial",
+    "require_verified_decision",
+    "verify_decision_for_grant",
+]
