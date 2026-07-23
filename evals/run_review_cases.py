@@ -55,6 +55,18 @@ def _restore_ledger_env(saved: dict[str, str | None]) -> None:
             os.environ[key] = value
 
 
+def _decision_with_envelope(engine: ScopeEngine, decision: dict[str, Any]) -> dict[str, Any]:
+    """Ensure production-ready decisions carry approved_authorization_envelope."""
+    body = dict(decision)
+    if body.get("approved_scope") and not body.get("approved_authorization_envelope"):
+        from scope.scopes import envelope_for_scope
+
+        body["approved_authorization_envelope"] = envelope_for_scope(
+            str(body["approved_scope"]), engine.policy
+        ).to_dict()
+    return body
+
+
 def _apply_ledger_env(scenario: dict[str, Any]) -> None:
     if scenario.get("ledger_delivery_mode"):
         os.environ["SCOPE_LEDGER_DELIVERY_MODE"] = str(scenario["ledger_delivery_mode"])
@@ -204,6 +216,9 @@ def _run_session_scenario(
 def run_scenario(scenario: dict[str, Any]) -> ScenarioResult:
     if scenario.get("production_mode"):
         os.environ["SCOPE_PRODUCTION_MODE"] = "true"
+        # Reference evals do not provision a signed manifest unless the scenario
+        # explicitly tests manifest authentication.
+        os.environ.setdefault("SCOPE_ALLOW_UNSIGNED_AUTHORIZATION_MANIFEST", "1")
     else:
         os.environ.pop("SCOPE_PRODUCTION_MODE", None)
 
@@ -302,6 +317,7 @@ def _run_scenario_with_engine(
     defer_ledger_env: bool = False,
 ) -> ScenarioResult:
     name = scenario["name"]
+    sign_tmpdir = None
     try:
         if scenario.get("run_akta_review"):
             return _run_akta_review_scenario(engine, scenario)
@@ -373,7 +389,7 @@ def _run_scenario_with_engine(
             decision = engine.submit_decision(
                 packet,
                 scenario["reviewer"],
-                scenario["decision"],
+                _decision_with_envelope(engine, scenario["decision"]),
                 identity_token=token,
                 enforce_rbac=scenario.get("enforce_rbac"),
             )
@@ -398,12 +414,20 @@ def _run_scenario_with_engine(
 
         if scenario.get("expect_decision_error"):
             try:
-                engine.submit_decision(packet, scenario["reviewer"], scenario["decision"])
+                engine.submit_decision(
+                    packet,
+                    scenario["reviewer"],
+                    _decision_with_envelope(engine, scenario["decision"]),
+                )
                 return ScenarioResult(name, False, "Expected decision error but succeeded")
             except (DecisionValidationError, RoleValidationError, ScopeValidationError) as exc:
                 return ScenarioResult(name, True, f"Correctly rejected: {exc}")
 
-        decision = engine.submit_decision(packet, scenario["reviewer"], scenario["decision"])
+        decision = engine.submit_decision(
+            packet,
+            scenario["reviewer"],
+            _decision_with_envelope(engine, scenario["decision"]),
+        )
         dt = decision["decision"]["type"]
 
         if scenario.get("expect_no_grant"):
@@ -412,38 +436,68 @@ def _run_scenario_with_engine(
             return ScenarioResult(name, True, "Non-approval decision as expected")
 
         # Keep signing key material alive through grant verification.
-        sign_tmpdir = None
+        issuer_signer = None
         if scenario.get("sign_before_grant"):
+            import shutil
+
+            import yaml
+
             sign_tmpdir = tempfile.TemporaryDirectory()
             key = Path(sign_tmpdir.name) / "reviewer.pem"
             pub = Path(sign_tmpdir.name) / "reviewer.pub"
+            issuer_key = Path(sign_tmpdir.name) / "issuer.pem"
+            issuer_pub = Path(sign_tmpdir.name) / "issuer.pub"
             Ed25519Signer.generate_keypair(key, pub)
-            decision = engine.sign_decision(decision, Ed25519Signer(key))
+            Ed25519Signer.generate_keypair(issuer_key, issuer_pub)
+            reviewer_id = str(scenario["reviewer"]["reviewer_id"])
+            policy_dir = Path(sign_tmpdir.name) / "policy"
+            shutil.copytree(POLICY, policy_dir)
+            signer = Ed25519Signer(key)
+            registry = {
+                "version": "eval-registry-v1",
+                "reviewers": {
+                    reviewer_id: {
+                        "public_key_ref": signer.public_key_ref(),
+                        "public_key_file": str(pub),
+                        "status": "active",
+                        "identity_assurance_floor": "IAL3",
+                    }
+                },
+            }
+            (policy_dir / "reviewer_key_registry.yaml").write_text(
+                yaml.safe_dump(registry), encoding="utf-8"
+            )
+            engine = ScopeEngine.from_policy_dir(policy_dir)
+            # Re-bind packet/decision against the registry-enabled engine.
+            packet = engine.create_packet(scenario["akta_record"], scenario["akta_trigger"])
+            decision = engine.submit_decision(
+                packet,
+                scenario["reviewer"],
+                _decision_with_envelope(engine, scenario["decision"]),
+            )
+            decision = engine.sign_decision(decision, signer)
+            issuer_signer = Ed25519Signer(issuer_key)
 
-        try:
-            if scenario.get("expect_grant_error"):
-                if defer_ledger_env:
-                    from scope.ledger import ScopeLedger
+        if scenario.get("expect_grant_error"):
+            if defer_ledger_env:
+                from scope.ledger import ScopeLedger
 
-                    _apply_ledger_env(scenario)
-                    assert engine.ledger.path is not None
-                    engine.ledger = ScopeLedger(engine.ledger.path)
-                try:
-                    engine.issue_grant(packet, decision)
-                    return ScenarioResult(name, False, "Expected grant error but succeeded")
-                except LedgerError as exc:
-                    if "grant_issued" not in str(exc) and defer_ledger_env:
-                        return ScenarioResult(
-                            name,
-                            False,
-                            f"Expected grant_issued fail_closed error, got: {exc}",
-                        )
-                    return ScenarioResult(name, True, f"Correctly rejected: {exc}")
+                _apply_ledger_env(scenario)
+                assert engine.ledger.path is not None
+                engine.ledger = ScopeLedger(engine.ledger.path)
+            try:
+                engine.issue_grant(packet, decision, issuer_signer=issuer_signer)
+                return ScenarioResult(name, False, "Expected grant error but succeeded")
+            except LedgerError as exc:
+                if "grant_issued" not in str(exc) and defer_ledger_env:
+                    return ScenarioResult(
+                        name,
+                        False,
+                        f"Expected grant_issued fail_closed error, got: {exc}",
+                    )
+                return ScenarioResult(name, True, f"Correctly rejected: {exc}")
 
-            grant = engine.issue_grant(packet, decision)
-        finally:
-            if sign_tmpdir is not None:
-                sign_tmpdir.cleanup()
+        grant = engine.issue_grant(packet, decision, issuer_signer=issuer_signer)
 
         identity_check = _assert_identity_provenance(scenario, decision, grant)
         if identity_check is not None:
@@ -497,6 +551,9 @@ def _run_scenario_with_engine(
         if scenario.get("expect_grant_error") and isinstance(exc, LedgerError):
             return ScenarioResult(name, True, f"Correctly rejected: {exc}")
         return ScenarioResult(name, False, str(exc))
+    finally:
+        if sign_tmpdir is not None:
+            sign_tmpdir.cleanup()
 
 
 SCENARIOS = [

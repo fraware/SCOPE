@@ -20,5 +20,5 @@
   },
   "expected_scope": "protocol_draft",
   "sign_before_grant": true,
-  "expect_signing_assurance_level": "SAL1"
+  "expect_signing_assurance_level": "SAL3"
 }
