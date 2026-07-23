@@ -12,6 +12,7 @@ from scope import ScopeEngine
 from scope.errors import GrantValidationError, ScopeValidationError
 from scope.scopes import envelope_for_scope
 from scope.signing import Ed25519Signer
+from scope.sqlite_ledger import SqliteScopeLedger
 
 ROOT = Path(__file__).resolve().parent.parent
 EX = ROOT / "examples" / "protocol_change_review"
@@ -27,6 +28,52 @@ def _approval_input(engine: ScopeEngine, scope: str = "protocol_draft") -> dict:
     }
 
 
+def _write_org_rbac(policy_dir: Path, reviewer_id: str) -> None:
+    org_rbac = {
+        "version": "scope-core-v1.0",
+        "org_units": {
+            "genomics_lab": {
+                "tenant_id": "lab-a",
+                "members": {reviewer_id: {"roles": ["protocol_owner"]}},
+            }
+        },
+        "delegations": [],
+        "role_permissions": {
+            "protocol_owner": {
+                "can_submit_decisions": True,
+                "can_vote_in_session": True,
+            }
+        },
+    }
+    (policy_dir / "org_rbac.yaml").write_text(yaml.safe_dump(org_rbac), encoding="utf-8")
+
+
+def _prod_engine(
+    tmp_path: Path,
+    *,
+    policy_dir: Path | None = None,
+    issuer_key: Path | None = None,
+) -> ScopeEngine:
+    """Production-mode engine with signed manifest + relaxed production deps."""
+    from tests.manifest_helpers import install_signed_manifest
+
+    path = policy_dir or (tmp_path / "policy")
+    if policy_dir is None:
+        shutil.copytree(POLICY, path)
+    manifest_path, _mkey, mpub, _signed = install_signed_manifest(path, tmp_path)
+    kwargs: dict = {
+        "require_production_deps": False,
+        "require_manifest_signature": True,
+        "stored_manifest_path": manifest_path,
+        "manifest_public_key_path": mpub,
+        "tenant_id": "lab-a",
+        "ledger": SqliteScopeLedger(tmp_path / "prod-ledger.sqlite", tenant_id="lab-a"),
+    }
+    if issuer_key is not None:
+        kwargs["issuer_verifier"] = Ed25519Signer(issuer_key)
+    return ScopeEngine.from_policy_dir(path, **kwargs)
+
+
 def _engine_with_registry(tmp_path: Path, reviewer_id: str, key: Path, pub: Path) -> ScopeEngine:
     policy_dir = tmp_path / "policy"
     shutil.copytree(POLICY, policy_dir)
@@ -39,18 +86,20 @@ def _engine_with_registry(tmp_path: Path, reviewer_id: str, key: Path, pub: Path
                 "public_key_file": str(pub),
                 "status": "active",
                 "identity_assurance_floor": "IAL3",
+                "tenant_id": "lab-a",
             }
         },
     }
     (policy_dir / "reviewer_key_registry.yaml").write_text(
         yaml.safe_dump(registry), encoding="utf-8"
     )
-    return ScopeEngine.from_policy_dir(policy_dir)
+    _write_org_rbac(policy_dir, reviewer_id)
+    return _prod_engine(tmp_path, policy_dir=policy_dir, issuer_key=key)
 
 
-def test_unsigned_decision_ok_in_production_mode(monkeypatch):
+def test_unsigned_decision_ok_in_production_mode(monkeypatch, tmp_path):
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
-    engine = ScopeEngine.from_policy_dir(POLICY)
+    engine = _prod_engine(tmp_path)
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
@@ -61,9 +110,9 @@ def test_unsigned_decision_ok_in_production_mode(monkeypatch):
     assert "decision_signature" not in decision
 
 
-def test_unsigned_decision_cannot_issue_grant_in_production(monkeypatch):
+def test_unsigned_decision_cannot_issue_grant_in_production(monkeypatch, tmp_path):
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
-    engine = ScopeEngine.from_policy_dir(POLICY)
+    engine = _prod_engine(tmp_path)
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
@@ -96,9 +145,9 @@ def test_signed_decision_can_issue_grant_in_production(tmp_path, monkeypatch):
     assert grant.get("grant_signature")
 
 
-def test_decision_validate_require_signature(monkeypatch):
+def test_decision_validate_require_signature(monkeypatch, tmp_path):
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
-    engine = ScopeEngine.from_policy_dir(POLICY)
+    engine = _prod_engine(tmp_path)
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,

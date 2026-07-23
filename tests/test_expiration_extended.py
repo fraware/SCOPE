@@ -71,6 +71,9 @@ def _grant_engine(tmp_path):
         {"type": "approve_narrower_scope", "approved_scope": "protocol_draft", "rationale": "ok"},
     )
     grant = engine.issue_grant(packet, decision)
+    from scope.grant_finalizer import thaw_grant
+
+    grant = thaw_grant(grant)
     grant["expiration"]["expires_after"] = [
         "domain_overlay_change",
         "model_version_change",

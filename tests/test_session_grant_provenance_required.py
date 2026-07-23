@@ -83,13 +83,16 @@ def test_session_grant_missing_provenance_fields_fails_runtime() -> None:
         },
     )
     grant = engine.issue_grant_from_session(session, packet, [d1, d2])
-    prov = dict(grant["provenance"])
+    from scope.grant_finalizer import thaw_grant
+
+    mutable = thaw_grant(grant)
+    prov = dict(mutable["provenance"])
     del prov["quorum_policy_hash"]
-    grant["provenance"] = prov
+    mutable["provenance"] = prov
 
     grant_engine = GrantEngine(engine.policy, schema=engine._grant_engine.schema)
     with pytest.raises(GrantValidationError, match="quorum_policy_hash"):
-        grant_engine.validate(grant)
+        grant_engine.validate(mutable)
 
 
 def test_session_grant_partial_marker_fails_schema() -> None:
@@ -114,7 +117,11 @@ def test_session_grant_partial_marker_fails_schema() -> None:
         },
     )
     grant = engine.issue_grant(packet, decision)
-    grant["provenance"]["contributing_identity_assurance_levels"] = [
+    from scope.grant_finalizer import thaw_grant
+
+    mutable = thaw_grant(grant)
+    mutable["provenance"] = dict(mutable["provenance"])
+    mutable["provenance"]["contributing_identity_assurance_levels"] = [
         {
             "decision_id": decision["decision_id"],
             "reviewer_id": "po1",
@@ -124,7 +131,7 @@ def test_session_grant_partial_marker_fails_schema() -> None:
 
     grant_engine = GrantEngine(engine.policy, schema=engine._grant_engine.schema)
     with pytest.raises((GrantValidationError, jsonschema.ValidationError)):
-        grant_engine.validate(grant)
+        grant_engine.validate(mutable)
 
 
 def test_session_grant_includes_all_required_provenance_fields() -> None:

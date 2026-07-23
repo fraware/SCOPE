@@ -37,12 +37,21 @@ def test_manifest_includes_contract_vocabularies() -> None:
         "expiration_vocabulary",
         "authorization_schema_provenance",
         "policy_signing_key_registry",
+        "contracts_package_version",
+        "contracts_package_hash",
+        "envelope_schema_hash",
+        "grant_schema_hash",
+        "grant_status_schema_hash",
+        "runtime_evaluator_registry_hash",
     ):
         assert name in components
         assert name in MANIFEST_COMPONENTS
     assert "protocol" in components["capability_families"]
     assert "draft" in components["operation_partial_orders"]["protocol"]
     assert components["responsibility_ranks"]
+    assert components["contracts_package_version"]
+    assert str(components["contracts_package_hash"]).startswith("sha256:")
+    assert str(components["runtime_evaluator_registry_hash"]).startswith("sha256:")
 
 
 def test_startup_manifest_matches_rebuilt(tmp_path: Path) -> None:
@@ -170,9 +179,10 @@ def test_engine_loads_signed_manifest_and_stamps_artifacts(
     ]
 
 
-def test_production_escape_hatch_is_explicit(monkeypatch) -> None:
+def test_production_rejects_unsigned_escape_hatch(monkeypatch) -> None:
+    """SCOPE_ALLOW_UNSIGNED_AUTHORIZATION_MANIFEST must not bypass production mode."""
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
     monkeypatch.setenv("SCOPE_ALLOW_UNSIGNED_AUTHORIZATION_MANIFEST", "true")
-    assert production_manifest_required() is False
-    engine = ScopeEngine.from_policy_dir(POLICY)
-    assert engine.authorization_manifest is None
+    assert production_manifest_required() is True
+    with pytest.raises(ScopeValidationError, match="required at startup"):
+        ScopeEngine.from_policy_dir(POLICY)

@@ -38,7 +38,9 @@ def test_public_key_verify_grant(tmp_path):
         {"reviewer_id": "r1", "role": "protocol_owner"},
         {"type": "approve_narrower_scope", "approved_scope": "protocol_draft", "rationale": "ok"},
     )
-    grant = engine.issue_grant(packet, decision)
+    from scope.grant_finalizer import thaw_grant
+
+    grant = thaw_grant(engine.issue_grant(packet, decision))
     signed = engine.sign_grant(grant, Ed25519Signer(key))
     verifier = Ed25519PublicVerifier(pub)
     assert engine.verify_grant(signed, verifier)
@@ -81,6 +83,7 @@ def test_tampered_artifact_fails_public_verify(tmp_path):
 
 def test_pcs_export_includes_public_key_ref(tmp_path):
     from adapters.pcs.export_artifact import export_pcs_artifact
+    from scope.grant_finalizer import thaw_grant
 
     key = tmp_path / "reviewer.pem"
     pub = tmp_path / "reviewer.pub"
@@ -94,7 +97,7 @@ def test_pcs_export_includes_public_key_ref(tmp_path):
         {"type": "approve_narrower_scope", "approved_scope": "protocol_draft", "rationale": "ok"},
     )
     signed_dec = engine.sign_decision(decision, Ed25519Signer(key))
-    grant = engine.issue_grant(packet, signed_dec)
+    grant = thaw_grant(engine.issue_grant(packet, decision))
     signed_grant = engine.sign_grant(grant, Ed25519Signer(key))
     out = export_pcs_artifact(packet, signed_dec, signed_grant, tmp_path / "pcs")
     import json
