@@ -7,6 +7,8 @@ on:
     branches: [main, master, "release/**"]
 
 jobs:
+  # Local gates only: lint, types, unit/property/REST tests, evals, schema drift.
+  # Does NOT certify live AKTA / PF / PCS / S3 Object Lock / remote ledger.
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -19,9 +21,10 @@ jobs:
         uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Run CI (install, lint, typecheck, tests, evals)
+      - name: Run CI (install, lint, typecheck, unit tests, evals)
         run: bash scripts/ci.sh
 
+  # Live institutional contracts — requires sibling repos / org vars. Skipped otherwise.
   live-ecosystem:
     runs-on: ubuntu-latest
     if: vars.PF_CORE_REPO_PATH != '' || vars.PCS_CORE_REPO_PATH != '' || vars.AKTA_REPO_PATH != '' || vars.SCOPE_REQUIRE_LIVE_CONTRACTS == 'true'

@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot\..
 
 function Invoke-Pip {
@@ -35,10 +35,12 @@ function Invoke-Pip {
     }
 }
 
+# Local CI gates (no live AKTA/PF/PCS/S3 Object Lock/remote ledger required).
 Invoke-Pip install --upgrade pip setuptools wheel
 Invoke-Pip install --editable ".[dev]"
 ruff check scope tests evals adapters
 mypy scope
-pytest
+pytest -m "not live_contract"
+python scripts/check_authorization_schema_drift.py
 python evals/run_review_cases.py --extended
 python scripts/verify_pilot_fixtures.py
