@@ -24,10 +24,27 @@
       "properties": {
         "type": { "type": "string" },
         "rationale": { "type": "string" },
-        "approved_scope": { "type": "string" },
+        "approved_authorization_envelope": {
+          "type": "object",
+          "description": "Primary capability envelope (scientific-authorization-envelope-v2)"
+        },
+        "requested_authorization_envelope": { "type": "object" },
+        "envelope_difference": { "type": "object" },
+        "approved_scope": {
+          "type": "string",
+          "description": "Deprecated display/migration field; must not drive authorization"
+        },
         "rejected_scope": { "type": "array", "items": { "type": "string" } },
         "required_modifications": { "type": "array", "items": { "type": "string" } }
       }
+    },
+    "authorization_schema_version": {
+      "type": "string",
+      "const": "scientific-authorization-envelope-v2"
+    },
+    "authorization_schema_hash": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
     },
     "expiration": { "type": "object" },
     "confidence": { "type": "object" },
