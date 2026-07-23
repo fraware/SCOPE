@@ -21,6 +21,7 @@ def install_signed_manifest(
 
     Returns (manifest_path, private_key, public_key, signed_manifest).
     """
+    tmp_path.mkdir(parents=True, exist_ok=True)
     key = tmp_path / "policy_signer.pem"
     pub = tmp_path / "policy_signer.pub"
     Ed25519Signer.generate_keypair(key, pub)

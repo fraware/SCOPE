@@ -38,6 +38,7 @@ def _load_contract_vocabularies() -> dict[str, Any]:
         target_types,
     )
 
+    provenance = authorization_schema_provenance()
     return {
         "capability_families": sorted(capability_families()),
         "operation_partial_orders": family_operations(),
@@ -45,7 +46,19 @@ def _load_contract_vocabularies() -> dict[str, Any]:
         "constraint_type_schemas": constraint_types(),
         "target_type_schemas": sorted(target_types()),
         "expiration_vocabulary": sorted(expiration_events()),
-        "authorization_schema_provenance": authorization_schema_provenance(),
+        "authorization_schema_provenance": provenance,
+        # Explicit trust-root bindings (WS11) — also nested in provenance.
+        "contracts_package_version": provenance.get("contracts_package_version"),
+        "contracts_package_hash": provenance.get("contracts_package_hash"),
+        "envelope_schema_hash": provenance.get("authorization_schema_hash"),
+        "grant_schema_hash": provenance.get("grant_schema_hash"),
+        "grant_status_schema_hash": provenance.get("grant_status_schema_hash"),
+        "capability_families_vocab_hash": provenance.get("capability_families_vocab_hash"),
+        "operations_vocab_hash": provenance.get("operations_vocab_hash"),
+        "constraint_types_vocab_hash": provenance.get("constraint_types_vocab_hash"),
+        "target_types_vocab_hash": provenance.get("target_types_vocab_hash"),
+        "expiration_events_vocab_hash": provenance.get("expiration_events_vocab_hash"),
+        "runtime_evaluator_registry_hash": provenance.get("runtime_evaluator_registry_hash"),
     }
 
 
@@ -69,7 +82,7 @@ MANIFEST_COMPONENTS = (
     "tenant_policy",
     "signing_provider_policy",
     "ledger_delivery_policy",
-    # Contract-owned executable semantics (P1-A)
+    # Contract-owned executable semantics (P1-A / WS11)
     "capability_families",
     "operation_partial_orders",
     "responsibility_ranks",
@@ -77,6 +90,17 @@ MANIFEST_COMPONENTS = (
     "target_type_schemas",
     "expiration_vocabulary",
     "authorization_schema_provenance",
+    "contracts_package_version",
+    "contracts_package_hash",
+    "envelope_schema_hash",
+    "grant_schema_hash",
+    "grant_status_schema_hash",
+    "capability_families_vocab_hash",
+    "operations_vocab_hash",
+    "constraint_types_vocab_hash",
+    "target_types_vocab_hash",
+    "expiration_events_vocab_hash",
+    "runtime_evaluator_registry_hash",
 )
 
 
