@@ -275,10 +275,20 @@ class SqliteScopeLedger:
                 if metadata:
                     event["metadata"] = metadata
 
-                high_risk = is_high_risk_ledger_event(event_type, metadata)
-                if self._delivering:
+                # Local-commit-first: persist event (+ outbox) then async deliver.
+                use_outbox = bool(
+                    enqueue_outbox
+                    and self._delivering
+                    and self._delivering.remote_sinks
+                )
+                if use_outbox:
+                    event["delivery_state"] = "pending"
+                elif self._delivering:
+                    high_risk = is_high_risk_ledger_event(event_type, metadata)
                     try:
-                        state = self._delivering.deliver_remote(event, fail_closed=high_risk)
+                        state = self._delivering.deliver_remote(
+                            event, fail_closed=high_risk
+                        )
                     except LedgerDeliveryError as exc:
                         self._conn.execute("ROLLBACK")
                         raise LedgerError(str(exc)) from exc
@@ -305,7 +315,7 @@ class SqliteScopeLedger:
                         event["timestamp"],
                     ),
                 )
-                if enqueue_outbox and self._delivering and self._delivering.remote_sinks:
+                if use_outbox:
                     self._conn.execute(
                         "INSERT INTO outbox (event_id, tenant_id, payload_json, created_at) "
                         "VALUES (?, ?, ?, ?)",
@@ -551,6 +561,32 @@ class SqliteScopeLedger:
             for r in rows
         ]
 
+    def requeue_outbox_dead_letters(
+        self,
+        *,
+        event_ids: list[str] | None = None,
+    ) -> int:
+        """Operator recovery: clear dead-letter state so the worker can retry."""
+        with self._lock:
+            if event_ids:
+                placeholders = ",".join("?" for _ in event_ids)
+                cur = self._conn.execute(
+                    f"UPDATE outbox SET dead_lettered_at = NULL, attempts = 0, "
+                    f"last_error = NULL, next_attempt_at = NULL "
+                    f"WHERE tenant_id = ? AND dead_lettered_at IS NOT NULL "
+                    f"AND event_id IN ({placeholders})",
+                    (self.tenant_id, *event_ids),
+                )
+            else:
+                cur = self._conn.execute(
+                    "UPDATE outbox SET dead_lettered_at = NULL, attempts = 0, "
+                    "last_error = NULL, next_attempt_at = NULL "
+                    "WHERE tenant_id = ? AND dead_lettered_at IS NOT NULL",
+                    (self.tenant_id,),
+                )
+            self._conn.commit()
+            return int(cur.rowcount or 0)
+
     def load_auth_artifact(
         self, artifact_id: str, *, artifact_type: str | None = None
     ) -> dict[str, Any] | None:
@@ -602,27 +638,65 @@ class SqliteScopeLedger:
         metadata: dict[str, Any] | None = None,
         tenant_id: str | None = None,
         actor_id: str | None = None,
+        idempotency_key: str | None = None,
+        enqueue_outbox: bool = True,
     ) -> dict[str, Any]:
         """
         Atomically consume one grant use under BEGIN IMMEDIATE.
 
         Returns ``{"consumed": True, "uses": N, "event": ...}`` or
         ``{"consumed": False, "uses": N, "code": "cardinality_exhausted", ...}``.
+        Same ``idempotency_key`` returns the original consume without a second use.
         """
         tenant = self._bound_tenant(tenant_id)
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
-                rows = self._conn.execute(
-                    "SELECT event_json FROM ledger_events "
-                    "WHERE tenant_id = ? AND event_type = 'grant_used'",
+                if idempotency_key:
+                    existing = self._conn.execute(
+                        "SELECT event_json FROM ledger_events "
+                        "WHERE tenant_id = ? AND idempotency_key = ?",
+                        (tenant, idempotency_key),
+                    ).fetchone()
+                    if existing:
+                        event = json.loads(existing["event_json"])
+                        self._conn.execute("COMMIT")
+                        uses = self._grant_use_count_unlocked(tenant, grant_id)
+                        return {
+                            "consumed": True,
+                            "uses": uses,
+                            "event": event,
+                            "idempotent_replay": True,
+                        }
+
+                # Status gate under the same lock (revocation / withdrawal / supersession).
+                status_rows = self._conn.execute(
+                    "SELECT event_json FROM ledger_events WHERE tenant_id = ?",
                     (tenant,),
                 ).fetchall()
-                uses = sum(
-                    1
-                    for row in rows
-                    if json.loads(row["event_json"]).get("grant_id") == grant_id
-                )
+                for row in status_rows:
+                    ev = json.loads(row["event_json"])
+                    if ev.get("grant_id") != grant_id:
+                        continue
+                    et = ev.get("event_type")
+                    if et in ("grant_revoked", "reviewer_withdrawal"):
+                        self._conn.execute("ROLLBACK")
+                        return {
+                            "consumed": False,
+                            "uses": self._grant_use_count_unlocked(tenant, grant_id),
+                            "code": "grant_revoked",
+                            "reason": "Grant revoked per ledger",
+                        }
+                    if et == "grant_superseded":
+                        self._conn.execute("ROLLBACK")
+                        return {
+                            "consumed": False,
+                            "uses": self._grant_use_count_unlocked(tenant, grant_id),
+                            "code": "grant_superseded",
+                            "reason": "Grant superseded per ledger",
+                        }
+
+                uses = self._grant_use_count_unlocked(tenant, grant_id)
                 if max_uses is not None and uses >= int(max_uses):
                     self._conn.execute("ROLLBACK")
                     return {
@@ -633,13 +707,18 @@ class SqliteScopeLedger:
                     }
 
                 now = _utc_now()
+                use_outbox = bool(
+                    enqueue_outbox
+                    and self._delivering
+                    and self._delivering.remote_sinks
+                )
                 event: dict[str, Any] = {
                     "event_id": new_event_id(),
                     "timestamp": now,
                     "event_type": "grant_used",
                     "tenant_id": tenant,
                     "previous_event_hash": self._last_hash_unlocked(tenant),
-                    "delivery_state": "pending",
+                    "delivery_state": "pending" if use_outbox else "delivered",
                     "grant_id": grant_id,
                 }
                 if actor_id:
@@ -659,12 +738,28 @@ class SqliteScopeLedger:
                         json.dumps(event, sort_keys=True),
                         event["event_hash"],
                         event["previous_event_hash"],
-                        None,
+                        idempotency_key,
                         now,
                     ),
                 )
+                if use_outbox:
+                    self._conn.execute(
+                        "INSERT INTO outbox (event_id, tenant_id, payload_json, created_at) "
+                        "VALUES (?, ?, ?, ?)",
+                        (
+                            event["event_id"],
+                            tenant,
+                            json.dumps(event, sort_keys=True),
+                            now,
+                        ),
+                    )
                 self._conn.execute("COMMIT")
-                return {"consumed": True, "uses": uses + 1, "event": event}
+                return {
+                    "consumed": True,
+                    "uses": uses + 1,
+                    "event": event,
+                    "idempotent_replay": False,
+                }
             except Exception:
                 try:
                     self._conn.execute("ROLLBACK")
@@ -672,24 +767,46 @@ class SqliteScopeLedger:
                     pass
                 raise
 
+    def _grant_use_count_unlocked(self, tenant: str, grant_id: str) -> int:
+        rows = self._conn.execute(
+            "SELECT event_json FROM ledger_events "
+            "WHERE tenant_id = ? AND event_type = 'grant_used'",
+            (tenant,),
+        ).fetchall()
+        return sum(
+            1
+            for row in rows
+            if json.loads(row["event_json"]).get("grant_id") == grant_id
+        )
+
     def grant_used(self, grant_id: str) -> bool:
         return any(e.get("event_type") == "grant_used" for e in self.events_for_grant(grant_id))
 
     def grant_revoked(self, grant_id: str) -> bool:
         return any(
-            e.get("event_type") == "grant_revoked" for e in self.events_for_grant(grant_id)
+            e.get("event_type") in ("grant_revoked", "reviewer_withdrawal")
+            for e in self.events_for_grant(grant_id)
+        )
+
+    def grant_superseded(self, grant_id: str) -> bool:
+        return any(
+            e.get("event_type") == "grant_superseded" for e in self.events_for_grant(grant_id)
         )
 
     def grant_status(self, grant_id: str) -> dict[str, Any]:
         events = self.events_for_grant(grant_id)
         used = self.grant_used(grant_id)
         revoked = self.grant_revoked(grant_id)
+        superseded = self.grant_superseded(grant_id)
         expired = any(e.get("event_type") == "grant_expired" for e in events)
         status = "active"
         reason = None
         if revoked:
             status = "revoked"
             reason = "Grant revoked per ledger"
+        elif superseded:
+            status = "superseded"
+            reason = "Grant superseded per ledger"
         elif expired:
             status = "expired"
             reason = "Grant expired per ledger"
@@ -702,5 +819,6 @@ class SqliteScopeLedger:
             "event_count": len(events),
             "used": used,
             "revoked": revoked,
+            "superseded": superseded,
             "expired": expired,
         }

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 from datetime import datetime, timezone
 from typing import Any
@@ -43,8 +42,14 @@ CREATE TABLE IF NOT EXISTS outbox (
     payload_json JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     delivered_at TIMESTAMPTZ,
-    attempts INTEGER NOT NULL DEFAULT 0
+    attempts INTEGER NOT NULL DEFAULT 0,
+    dead_lettered_at TIMESTAMPTZ,
+    last_error TEXT,
+    next_attempt_at TIMESTAMPTZ,
+    ack_json JSONB
 );
+CREATE INDEX IF NOT EXISTS idx_pg_outbox_pending
+    ON outbox(tenant_id, delivered_at, dead_lettered_at, next_attempt_at);
 
 CREATE TABLE IF NOT EXISTS auth_artifacts (
     artifact_id TEXT PRIMARY KEY,
@@ -84,7 +89,8 @@ class PostgresScopeLedger:
     """
     Institutional ledger using PostgreSQL transactional sequences and tenant constraints.
 
-    Requires ``psycopg`` (v3) or ``psycopg2``. Connection via ``SCOPE_LEDGER_DATABASE_URL``.
+    Requires ``psycopg`` (v3) or ``psycopg2``. Connection via
+    ``SCOPE_LEDGER_DATABASE_URL`` (alias ``SCOPE_POSTGRES_URL``).
     """
 
     GENESIS_HASH = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -96,11 +102,16 @@ class PostgresScopeLedger:
         tenant_id: str = "default",
         delivering_sink: DeliveringSink | None = None,
     ) -> None:
+        from scope.config import ledger_database_url
+
         if not tenant_id or not str(tenant_id).strip():
             raise LedgerError("PostgresScopeLedger requires a non-empty tenant_id")
-        self.dsn = dsn or os.environ.get("SCOPE_LEDGER_DATABASE_URL")
+        self.dsn = dsn or ledger_database_url()
         if not self.dsn:
-            raise LedgerError("SCOPE_LEDGER_DATABASE_URL required for PostgresScopeLedger")
+            raise LedgerError(
+                "SCOPE_LEDGER_DATABASE_URL (or SCOPE_POSTGRES_URL) required "
+                "for PostgresScopeLedger"
+            )
         self.tenant_id = str(tenant_id)
         self._delivering = delivering_sink
         self._lock = threading.RLock()
@@ -148,6 +159,14 @@ class PostgresScopeLedger:
     def _init_schema(self) -> None:
         with self._conn.cursor() as cur:
             cur.execute(SCHEMA_SQL)
+            # Idempotent column adds for databases created before outbox parity.
+            for stmt in (
+                "ALTER TABLE outbox ADD COLUMN IF NOT EXISTS dead_lettered_at TIMESTAMPTZ",
+                "ALTER TABLE outbox ADD COLUMN IF NOT EXISTS last_error TEXT",
+                "ALTER TABLE outbox ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ",
+                "ALTER TABLE outbox ADD COLUMN IF NOT EXISTS ack_json JSONB",
+            ):
+                cur.execute(stmt)
         self._conn.commit()
 
     def close(self) -> None:
@@ -245,10 +264,20 @@ class PostgresScopeLedger:
                     if metadata:
                         event["metadata"] = metadata
 
-                    high_risk = is_high_risk_ledger_event(event_type, metadata)
-                    if self._delivering:
+                    # Local-commit-first: persist event (+ outbox) then async deliver.
+                    use_outbox = bool(
+                        enqueue_outbox
+                        and self._delivering
+                        and self._delivering.remote_sinks
+                    )
+                    if use_outbox:
+                        event["delivery_state"] = "pending"
+                    elif self._delivering:
+                        high_risk = is_high_risk_ledger_event(event_type, metadata)
                         try:
-                            state = self._delivering.deliver_remote(event, fail_closed=high_risk)
+                            state = self._delivering.deliver_remote(
+                                event, fail_closed=high_risk
+                            )
                         except LedgerDeliveryError as exc:
                             self._conn.rollback()
                             raise LedgerError(str(exc)) from exc
@@ -275,7 +304,7 @@ class PostgresScopeLedger:
                             event["timestamp"],
                         ),
                     )
-                    if enqueue_outbox and self._delivering and self._delivering.remote_sinks:
+                    if use_outbox:
                         cur.execute(
                             "INSERT INTO outbox (event_id, tenant_id, payload_json, created_at) "
                             "VALUES (%s, %s, %s::jsonb, %s)",
@@ -445,37 +474,155 @@ class PostgresScopeLedger:
         return result
 
     def drain_outbox(self, *, limit: int = 100) -> int:
+        """Deliver pending outbox rows via configured remote sinks; mark delivered."""
+        result = self.process_outbox(limit=limit)
+        return int(result.get("delivered", 0))
+
+    def process_outbox(
+        self,
+        *,
+        limit: int = 100,
+        max_attempts: int = 8,
+        base_backoff_seconds: float = 1.0,
+    ) -> dict[str, int]:
+        """
+        Outbox worker with exponential backoff, ack persistence, and dead-lettering.
+
+        Mirrors SqliteScopeLedger.process_outbox for institutional Postgres parity.
+        """
+        from datetime import datetime, timedelta, timezone
+
         if not self._delivering or not self._delivering.remote_sinks:
-            return 0
+            return {"delivered": 0, "retried": 0, "dead_lettered": 0}
+
         delivered = 0
+        retried = 0
+        dead_lettered = 0
+        now = datetime.now(timezone.utc)
+        now_iso = now.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
         with self._lock:
             self._set_tenant_guc(self.tenant_id)
             with self._conn.cursor() as cur:
                 cur.execute(
-                    "SELECT id, event_id, payload_json FROM outbox "
+                    "SELECT id, event_id, payload_json, attempts FROM outbox "
                     "WHERE tenant_id = %s AND delivered_at IS NULL "
+                    "AND dead_lettered_at IS NULL "
+                    "AND (next_attempt_at IS NULL OR next_attempt_at <= %s::timestamptz) "
                     "ORDER BY id LIMIT %s",
-                    (self.tenant_id, limit),
+                    (self.tenant_id, now_iso, limit),
                 )
                 rows = cur.fetchall()
-                for row_id, _event_id, payload in rows:
+                for row_id, _event_id, payload, attempts in rows:
                     event = payload if isinstance(payload, dict) else json.loads(payload)
+                    attempts = int(attempts or 0)
                     try:
-                        self._delivering.deliver_remote(event, fail_closed=False)
-                    except LedgerDeliveryError:
+                        state = self._delivering.deliver_remote(event, fail_closed=False)
+                        if state in ("failed", "spooled"):
+                            raise LedgerDeliveryError(
+                                f"Outbox delivery state={state} for {event.get('event_id')}"
+                            )
+                        ack = {
+                            "acked_at": now_iso,
+                            "delivery_state": state,
+                            "attempt": attempts + 1,
+                        }
                         cur.execute(
-                            "UPDATE outbox SET attempts = attempts + 1 WHERE id = %s",
-                            (row_id,),
+                            "UPDATE outbox SET delivered_at = %s::timestamptz, attempts = %s, "
+                            "ack_json = %s::jsonb, last_error = NULL, next_attempt_at = NULL "
+                            "WHERE id = %s",
+                            (
+                                now_iso,
+                                attempts + 1,
+                                json.dumps(ack, sort_keys=True),
+                                row_id,
+                            ),
                         )
-                        continue
-                    cur.execute(
-                        "UPDATE outbox SET delivered_at = NOW(), attempts = attempts + 1 "
-                        "WHERE id = %s",
-                        (row_id,),
-                    )
-                    delivered += 1
+                        delivered += 1
+                    except Exception as exc:  # noqa: BLE001 — record any delivery failure
+                        attempts += 1
+                        err = str(exc)[:500]
+                        if attempts >= max_attempts:
+                            cur.execute(
+                                "UPDATE outbox SET attempts = %s, "
+                                "dead_lettered_at = %s::timestamptz, "
+                                "last_error = %s WHERE id = %s",
+                                (attempts, now_iso, err, row_id),
+                            )
+                            dead_lettered += 1
+                        else:
+                            delay = base_backoff_seconds * (2 ** (attempts - 1))
+                            nxt = (now + timedelta(seconds=delay)).replace(microsecond=0)
+                            next_iso = nxt.isoformat().replace("+00:00", "Z")
+                            cur.execute(
+                                "UPDATE outbox SET attempts = %s, last_error = %s, "
+                                "next_attempt_at = %s::timestamptz WHERE id = %s",
+                                (attempts, err, next_iso, row_id),
+                            )
+                            retried += 1
             self._conn.commit()
-        return delivered
+        return {
+            "delivered": delivered,
+            "retried": retried,
+            "dead_lettered": dead_lettered,
+        }
+
+    def outbox_dead_letters(self) -> list[dict[str, Any]]:
+        with self._lock:
+            self._set_tenant_guc(self.tenant_id)
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT event_id, payload_json, attempts, last_error, dead_lettered_at "
+                    "FROM outbox WHERE tenant_id = %s AND dead_lettered_at IS NOT NULL "
+                    "ORDER BY id",
+                    (self.tenant_id,),
+                )
+                rows = cur.fetchall()
+        result: list[dict[str, Any]] = []
+        for event_id, payload, attempts, last_error, dead_lettered_at in rows:
+            payload_obj = payload if isinstance(payload, dict) else json.loads(payload)
+            result.append(
+                {
+                    "event_id": event_id,
+                    "attempts": attempts,
+                    "last_error": last_error,
+                    "dead_lettered_at": (
+                        dead_lettered_at.isoformat().replace("+00:00", "Z")
+                        if hasattr(dead_lettered_at, "isoformat")
+                        else dead_lettered_at
+                    ),
+                    "payload": payload_obj,
+                }
+            )
+        return result
+
+    def requeue_outbox_dead_letters(
+        self,
+        *,
+        event_ids: list[str] | None = None,
+    ) -> int:
+        """Operator recovery: clear dead-letter state so the worker can retry."""
+        with self._lock:
+            self._set_tenant_guc(self.tenant_id)
+            with self._conn.cursor() as cur:
+                if event_ids:
+                    cur.execute(
+                        "UPDATE outbox SET dead_lettered_at = NULL, attempts = 0, "
+                        "last_error = NULL, next_attempt_at = NULL "
+                        "WHERE tenant_id = %s AND dead_lettered_at IS NOT NULL "
+                        "AND event_id = ANY(%s)",
+                        (self.tenant_id, list(event_ids)),
+                    )
+                else:
+                    cur.execute(
+                        "UPDATE outbox SET dead_lettered_at = NULL, attempts = 0, "
+                        "last_error = NULL, next_attempt_at = NULL "
+                        "WHERE tenant_id = %s AND dead_lettered_at IS NOT NULL",
+                        (self.tenant_id,),
+                    )
+                count = cur.rowcount or 0
+            self._conn.commit()
+            return int(count)
 
     def events_for_grant(self, grant_id: str) -> list[dict[str, Any]]:
         return [e for e in self.events() if e.get("grant_id") == grant_id]
@@ -498,6 +645,20 @@ class PostgresScopeLedger:
                 count += 1
         return count
 
+    def _grant_use_count_unlocked(self, cur: Any, tenant: str, grant_id: str) -> int:
+        cur.execute(
+            "SELECT event_json FROM ledger_events "
+            "WHERE tenant_id = %s AND event_type = 'grant_used' "
+            "FOR SHARE",
+            (tenant,),
+        )
+        uses = 0
+        for (payload,) in cur.fetchall():
+            event = payload if isinstance(payload, dict) else json.loads(payload)
+            if event.get("grant_id") == grant_id:
+                uses += 1
+        return uses
+
     def try_consume_grant_use(
         self,
         grant_id: str,
@@ -506,6 +667,8 @@ class PostgresScopeLedger:
         metadata: dict[str, Any] | None = None,
         tenant_id: str | None = None,
         actor_id: str | None = None,
+        idempotency_key: str | None = None,
+        enqueue_outbox: bool = True,
     ) -> dict[str, Any]:
         """Atomically consume one grant use with SELECT ... FOR UPDATE serialization."""
         tenant = self._bound_tenant(tenant_id)
@@ -513,23 +676,58 @@ class PostgresScopeLedger:
             try:
                 self._set_tenant_guc(tenant)
                 with self._conn.cursor() as cur:
-                    # Serialize consumers for this grant via advisory lock.
                     cur.execute(
                         "SELECT pg_advisory_xact_lock(hashtext(%s))",
                         (f"scope-grant-use:{tenant}:{grant_id}",),
                     )
+                    if idempotency_key:
+                        cur.execute(
+                            "SELECT event_json FROM ledger_events "
+                            "WHERE tenant_id = %s AND idempotency_key = %s",
+                            (tenant, idempotency_key),
+                        )
+                        existing = cur.fetchone()
+                        if existing:
+                            payload = existing[0]
+                            event = (
+                                payload if isinstance(payload, dict) else json.loads(payload)
+                            )
+                            uses = self._grant_use_count_unlocked(cur, tenant, grant_id)
+                            self._conn.commit()
+                            return {
+                                "consumed": True,
+                                "uses": uses,
+                                "event": event,
+                                "idempotent_replay": True,
+                            }
+
                     cur.execute(
-                        "SELECT event_json FROM ledger_events "
-                        "WHERE tenant_id = %s AND event_type = 'grant_used' "
-                        "FOR SHARE",
+                        "SELECT event_json FROM ledger_events WHERE tenant_id = %s",
                         (tenant,),
                     )
-                    rows = cur.fetchall()
-                    uses = 0
-                    for (payload,) in rows:
-                        event = payload if isinstance(payload, dict) else json.loads(payload)
-                        if event.get("grant_id") == grant_id:
-                            uses += 1
+                    for (payload,) in cur.fetchall():
+                        ev = payload if isinstance(payload, dict) else json.loads(payload)
+                        if ev.get("grant_id") != grant_id:
+                            continue
+                        et = ev.get("event_type")
+                        if et in ("grant_revoked", "reviewer_withdrawal"):
+                            self._conn.rollback()
+                            return {
+                                "consumed": False,
+                                "uses": 0,
+                                "code": "grant_revoked",
+                                "reason": "Grant revoked per ledger",
+                            }
+                        if et == "grant_superseded":
+                            self._conn.rollback()
+                            return {
+                                "consumed": False,
+                                "uses": 0,
+                                "code": "grant_superseded",
+                                "reason": "Grant superseded per ledger",
+                            }
+
+                    uses = self._grant_use_count_unlocked(cur, tenant, grant_id)
                     if max_uses is not None and uses >= int(max_uses):
                         self._conn.rollback()
                         return {
@@ -540,13 +738,18 @@ class PostgresScopeLedger:
                         }
 
                     now = _utc_now()
+                    use_outbox = bool(
+                        enqueue_outbox
+                        and self._delivering
+                        and self._delivering.remote_sinks
+                    )
                     event = {
                         "event_id": new_event_id(),
                         "timestamp": now,
                         "event_type": "grant_used",
                         "tenant_id": tenant,
                         "previous_event_hash": self._last_hash_unlocked(tenant),
-                        "delivery_state": "pending",
+                        "delivery_state": "pending" if use_outbox else "delivered",
                         "grant_id": grant_id,
                     }
                     if actor_id:
@@ -566,12 +769,28 @@ class PostgresScopeLedger:
                             json.dumps(event, sort_keys=True),
                             event["event_hash"],
                             event["previous_event_hash"],
-                            None,
+                            idempotency_key,
                             now,
                         ),
                     )
+                    if use_outbox:
+                        cur.execute(
+                            "INSERT INTO outbox (event_id, tenant_id, payload_json, created_at) "
+                            "VALUES (%s, %s, %s::jsonb, %s)",
+                            (
+                                event["event_id"],
+                                tenant,
+                                json.dumps(event, sort_keys=True),
+                                now,
+                            ),
+                        )
                 self._conn.commit()
-                return {"consumed": True, "uses": uses + 1, "event": event}
+                return {
+                    "consumed": True,
+                    "uses": uses + 1,
+                    "event": event,
+                    "idempotent_replay": False,
+                }
             except Exception:
                 self._conn.rollback()
                 raise
@@ -580,18 +799,30 @@ class PostgresScopeLedger:
         return any(e.get("event_type") == "grant_used" for e in self.events_for_grant(grant_id))
 
     def grant_revoked(self, grant_id: str) -> bool:
-        return any(e.get("event_type") == "grant_revoked" for e in self.events_for_grant(grant_id))
+        return any(
+            e.get("event_type") in ("grant_revoked", "reviewer_withdrawal")
+            for e in self.events_for_grant(grant_id)
+        )
+
+    def grant_superseded(self, grant_id: str) -> bool:
+        return any(
+            e.get("event_type") == "grant_superseded" for e in self.events_for_grant(grant_id)
+        )
 
     def grant_status(self, grant_id: str) -> dict[str, Any]:
         events = self.events_for_grant(grant_id)
         used = self.grant_used(grant_id)
         revoked = self.grant_revoked(grant_id)
+        superseded = self.grant_superseded(grant_id)
         expired = any(e.get("event_type") == "grant_expired" for e in events)
         status = "active"
         reason = None
         if revoked:
             status = "revoked"
             reason = "Grant revoked per ledger"
+        elif superseded:
+            status = "superseded"
+            reason = "Grant superseded per ledger"
         elif expired:
             status = "expired"
             reason = "Grant expired per ledger"
@@ -604,6 +835,7 @@ class PostgresScopeLedger:
             "event_count": len(events),
             "used": used,
             "revoked": revoked,
+            "superseded": superseded,
             "expired": expired,
         }
 

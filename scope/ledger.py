@@ -86,8 +86,14 @@ class ScopeLedger:
         decision_id: str | None = None,
         grant_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        **_kwargs: Any,
     ) -> dict[str, Any]:
         with self._lock:
+            if idempotency_key:
+                for event in self._events:
+                    if event.get("idempotency_key") == idempotency_key:
+                        return event
             return self._append_unlocked(
                 event_type,
                 actor_id=actor_id,
@@ -96,6 +102,7 @@ class ScopeLedger:
                 decision_id=decision_id,
                 grant_id=grant_id,
                 metadata=metadata,
+                idempotency_key=idempotency_key,
             )
 
     def _append_unlocked(
@@ -108,6 +115,7 @@ class ScopeLedger:
         decision_id: str | None = None,
         grant_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         event: dict[str, Any] = {
             "event_id": _new_event_id(),
@@ -128,6 +136,8 @@ class ScopeLedger:
             event["grant_id"] = grant_id
         if metadata:
             event["metadata"] = metadata
+        if idempotency_key:
+            event["idempotency_key"] = idempotency_key
         high_risk = is_high_risk_ledger_event(event_type, metadata)
         if self._delivering:
             try:
@@ -166,9 +176,34 @@ class ScopeLedger:
         max_uses: int | None,
         metadata: dict[str, Any] | None = None,
         actor_id: str | None = None,
+        idempotency_key: str | None = None,
+        **_kwargs: Any,
     ) -> dict[str, Any]:
         """Atomically consume one use under an in-process lock (JSONL reference)."""
         with self._lock:
+            if idempotency_key:
+                for event in self._events:
+                    if event.get("idempotency_key") == idempotency_key:
+                        return {
+                            "consumed": True,
+                            "uses": self.grant_use_count(grant_id),
+                            "event": event,
+                            "idempotent_replay": True,
+                        }
+            if self.grant_revoked(grant_id):
+                return {
+                    "consumed": False,
+                    "uses": self.grant_use_count(grant_id),
+                    "code": "grant_revoked",
+                    "reason": "Grant revoked per ledger",
+                }
+            if self.grant_superseded(grant_id):
+                return {
+                    "consumed": False,
+                    "uses": self.grant_use_count(grant_id),
+                    "code": "grant_superseded",
+                    "reason": "Grant superseded per ledger",
+                }
             uses = self.grant_use_count(grant_id)
             if max_uses is not None and uses >= int(max_uses):
                 return {
@@ -182,27 +217,49 @@ class ScopeLedger:
                 grant_id=grant_id,
                 metadata=metadata,
                 actor_id=actor_id,
+                idempotency_key=idempotency_key,
             )
-            return {"consumed": True, "uses": uses + 1, "event": event}
+            return {
+                "consumed": True,
+                "uses": uses + 1,
+                "event": event,
+                "idempotent_replay": False,
+            }
 
     def grant_used(self, grant_id: str) -> bool:
         """Return True if ledger records prior grant_used for this grant."""
         return any(e.get("event_type") == "grant_used" for e in self.events_for_grant(grant_id))
 
     def grant_revoked(self, grant_id: str) -> bool:
-        return any(e.get("event_type") == "grant_revoked" for e in self.events_for_grant(grant_id))
+        return any(
+            e.get("event_type") in ("grant_revoked", "reviewer_withdrawal")
+            for e in self.events_for_grant(grant_id)
+        )
+
+    def grant_superseded(self, grant_id: str) -> bool:
+        return any(
+            e.get("event_type") == "grant_superseded" for e in self.events_for_grant(grant_id)
+        )
 
     def grant_status(self, grant_id: str) -> dict[str, Any]:
         events = self.events_for_grant(grant_id)
         used = self.grant_used(grant_id)
         revoked = self.grant_revoked(grant_id)
+        superseded = self.grant_superseded(grant_id)
         expired = any(e.get("event_type") == "grant_expired" for e in events)
         status = "active"
         reason = None
         if revoked:
             status = "revoked"
-            rev = next(e for e in events if e.get("event_type") == "grant_revoked")
+            rev = next(
+                e
+                for e in events
+                if e.get("event_type") in ("grant_revoked", "reviewer_withdrawal")
+            )
             reason = (rev.get("metadata") or {}).get("reason", "Grant revoked")
+        elif superseded:
+            status = "superseded"
+            reason = "Grant superseded per ledger"
         elif expired:
             status = "expired"
             exp = next(e for e in events if e.get("event_type") == "grant_expired")
@@ -215,6 +272,7 @@ class ScopeLedger:
             "status": status,
             "used": used,
             "revoked": revoked,
+            "superseded": superseded,
             "expired": expired,
             "reason": reason,
             "event_count": len(events),
