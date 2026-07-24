@@ -1,0 +1,11 @@
+# pip --require-hashes lock fragment for scientific-authorization-contracts==2.2.0
+# Generated from docs/release_identity/scientific-authorization-contracts-2.2.0.json
+# Usage (example):
+#   pip install --require-hashes -r docs/release_identity/scientific-authorization-contracts-2.2.0.hashes.txt
+#
+# Wheel and sdist were built locally from scientific-authorization-contracts/;
+# re-verify digests after any contracts source change before cutting a release tag.
+
+scientific-authorization-contracts==2.2.0 \
+    --hash=sha256:517a8a7ec608bfcee29cca7376908395995d8c3a4d2707de253bbafb695a6051 \
+    --hash=sha256:220a9c909d2deac5e77434eb04be879deea869f1a0d2f31db0bce068009dd319

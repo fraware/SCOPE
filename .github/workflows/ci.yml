@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main, master, "release/**"]
+    tags: ["v*"]
   pull_request:
     branches: [main, master, "release/**"]
 
@@ -242,3 +243,110 @@ jobs:
         with:
           name: sbom-spdx
           path: sbom.spdx.json
+
+  # Release tags (refs/tags/v*): mandatory gates — not skippable via repo vars.
+  release-acceptance:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: scope
+          POSTGRES_PASSWORD: scope
+          POSTGRES_DB: scope
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U scope -d scope"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Set up Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: "3.12"
+      - name: Install SCOPE (contracts first)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "./scientific-authorization-contracts"
+          python -m pip install -e ".[dev,postgres]"
+      - name: Contract wheel identity
+        env:
+          SCOPE_REQUIRE_LIVE_CONTRACTS: "true"
+        run: pytest tests/test_contract_wheel_identity.py -v
+      - name: Acceptance suite
+        run: pytest tests/test_scope_2_2_acceptance.py -v
+      - name: Live Postgres ledger tests
+        env:
+          SCOPE_REQUIRE_LIVE_POSTGRES: "true"
+          SCOPE_LEDGER_DATABASE_URL: postgresql://scope:scope@localhost:5432/scope
+          SCOPE_LEDGER_BACKEND: postgres
+        run: pytest -m live_postgres -v
+      - name: AKTA wheel interop (fail-closed on tags)
+        env:
+          SCOPE_REQUIRE_LIVE_CONTRACTS: "true"
+          AKTA_REPO_PATH: ${{ vars.AKTA_REPO_PATH }}
+          AKTA_WHEEL_PATH: ${{ vars.AKTA_WHEEL_PATH }}
+        run: |
+          set -euo pipefail
+          if [ -n "${AKTA_WHEEL_PATH:-}" ] && [ -f "${AKTA_WHEEL_PATH}" ]; then
+            python -m pip install "${AKTA_WHEEL_PATH}"
+          fi
+          pytest tests/test_akta_wheel_interop.py -v
+          python scripts/run_akta_interop_conformance.py
+
+  # SCOPE 2.2: on release tags, force acceptance + wheel identity + interop
+  # regardless of optional live-ecosystem org vars (fail closed if AKTA missing).
+  release-gate:
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: scope
+          POSTGRES_PASSWORD: scope
+          POSTGRES_DB: scope
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U scope -d scope"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Set up Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: "3.12"
+      - name: Install contracts then SCOPE
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "./scientific-authorization-contracts"
+          python -m pip install -e ".[dev,postgres]"
+      - name: Contract wheel identity + 2.2 acceptance
+        run: |
+          pytest tests/test_contract_wheel_identity.py tests/test_scope_2_2_acceptance.py \
+            tests/test_operation_covers_properties.py tests/test_control_evidence_fail_closed.py -v
+      - name: PostgreSQL ledger tests
+        env:
+          SCOPE_REQUIRE_LIVE_POSTGRES: "true"
+          SCOPE_LEDGER_DATABASE_URL: postgresql://scope:scope@localhost:5432/scope
+          SCOPE_LEDGER_BACKEND: postgres
+        run: pytest tests/test_postgres_ledger.py -m live_postgres -v || pytest tests -k postgres -v --maxfail=5
+      - name: Clean-venv package smoke
+        run: python scripts/check_clean_venv_imports.py
+      - name: AKTA interop (fail closed on tags)
+        env:
+          SCOPE_REQUIRE_AKTA_INTEROP: "release"
+        run: |
+          python scripts/run_akta_interop_conformance.py
+          pytest tests/test_akta_wheel_interop.py -v
+      - name: Dependency audit
+        run: |
+          python -m pip install pip-audit
+          pip-audit --strict

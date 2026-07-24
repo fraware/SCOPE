@@ -1,0 +1,11 @@
+{
+  "package": "scientific-authorization-contracts",
+  "version": "2.2.0",
+  "wheel_sha256": "517a8a7ec608bfcee29cca7376908395995d8c3a4d2707de253bbafb695a6051",
+  "source_archive_sha256": "220a9c909d2deac5e77434eb04be879deea869f1a0d2f31db0bce068009dd319",
+  "release_manifest_sha256": "95b7082ad3bf36892424208504c985ebeaf89ac4deb61a518e3a4388d4523925",
+  "signing_key_id": "PENDING_RELEASE_SIGNING",
+  "wheel_filename": "scientific_authorization_contracts-2.2.0-py3-none-any.whl",
+  "source_archive_filename": "scientific_authorization_contracts-2.2.0.tar.gz",
+  "notes": "Locally built digests for contracts 2.2.0. Independent GitHub repo extraction remains blocked without org credentials; see scientific-authorization-contracts/EXTRACTION.md. signing_key_id filled when release signing keys are provisioned. SCOPE pins scientific-authorization-contracts==2.2.0; use these digests with pip --require-hashes."
+}
