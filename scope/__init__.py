@@ -422,8 +422,10 @@ class ScopeEngine:
                 authenticated_principal, "identity_source", "service_identity"
             )
             # Dev anonymous (caller_json) keeps caller-supplied reviewer identity.
-            # Cryptographically verified principals overwrite spoofable reviewer JSON.
-            if identity_source != "caller_json":
+            # Cryptographically verified principals overwrite spoofable reviewer JSON,
+            # except verified signed service→reviewer delegations.
+            delegated = bool(reviewer_data.get("service_delegation_verified"))
+            if identity_source != "caller_json" and not delegated:
                 caller_id = getattr(authenticated_principal, "caller_id", None)
                 if caller_id:
                     reviewer_data["reviewer_id"] = str(caller_id)
@@ -579,7 +581,8 @@ class ScopeEngine:
             identity_source = getattr(
                 authenticated_principal, "identity_source", "service_identity"
             )
-            if identity_source != "caller_json":
+            delegated = bool(reviewer_data.get("service_delegation_verified"))
+            if identity_source != "caller_json" and not delegated:
                 caller_id = getattr(authenticated_principal, "caller_id", None)
                 if caller_id:
                     reviewer_data["reviewer_id"] = str(caller_id)
@@ -1026,6 +1029,9 @@ class ScopeEngine:
             packet,
             verified,
             contributing_signatures=contributing_signatures,
+            constraints=(
+                {"tenant_id": self.tenant_id} if self.tenant_id else None
+            ),
         )
         from scope.grant_finalizer import GrantDraft, finalize_and_sign_grant, thaw_grant
 
@@ -1037,9 +1043,26 @@ class ScopeEngine:
         body["provenance"] = provenance
         source = dict(body.get("source") or {})
         source["session_id"] = session.session_id
+        session_resolution_id = (
+            resolution_artifact.get("session_resolution_id")
+            or f"{session.session_id}-resolution"
+        )
+        source["session_resolution_id"] = session_resolution_id
         source["contributing_decision_ids"] = list(resolution["contributing_decisions"])
+        contributing_hashes: list[str] = []
+        for decision_id in resolution["contributing_decisions"]:
+            decision_obj = decisions_by_id.get(decision_id) or {}
+            decision_hash = decision_obj.get("decision_hash")
+            if not decision_hash:
+                raise GrantValidationError(
+                    f"insufficient_review_context: missing decision_hash for {decision_id}"
+                )
+            contributing_hashes.append(str(decision_hash))
+        source["contributing_decision_hashes"] = contributing_hashes
         source["quorum_policy_hash"] = session_provenance["quorum_policy_hash"]
+        # Copy resolution hash; do not re-canonicalize the foreign-signed artifact.
         source["resolution_hash"] = resolution_artifact["resolution_hash"]
+        source["session_resolution_hash"] = resolution_artifact["resolution_hash"]
         body["source"] = source
         body["session_resolution_artifact"] = resolution_artifact
         grant = finalize_and_sign_grant(GrantDraft(body=body), issuer_signer)
@@ -1158,10 +1181,14 @@ class ScopeEngine:
         approved_scope = decision.get("decision", {}).get("approved_scope")
         from scope.grant_finalizer import GrantDraft, finalize_and_sign_grant, thaw_grant
 
+        merged_constraints = dict(constraints or {})
+        if self.tenant_id and "tenant_id" not in merged_constraints:
+            merged_constraints["tenant_id"] = self.tenant_id
+
         draft = self._grant_engine.issue(
             packet,
             verified,
-            constraints=constraints,
+            constraints=merged_constraints or None,
         )
         body = self._finalize_grant_provenance(
             draft.body, decision, signing_provider=signing_provider
@@ -1239,16 +1266,101 @@ class ScopeEngine:
         )
 
     def grant_status(self, grant_id: str) -> dict[str, Any]:
-        status = self.ledger.grant_status(grant_id)
+        from scope.ledger_status import maximum_uses_from_grant
+
+        maximum_uses = None
+        loaded = None
         if hasattr(self.ledger, "load_auth_artifact"):
             loaded = self.ledger.load_auth_artifact(grant_id, artifact_type="grant")
             if isinstance(loaded, dict):
                 from scope.grant_profiles import validate_grant_against_profile
 
                 validate_grant_against_profile(loaded)
-                status = dict(status)
-                status["grant_profile_validated"] = True
+                maximum_uses = maximum_uses_from_grant(loaded)
+        try:
+            status = self.ledger.grant_status(grant_id, maximum_uses=maximum_uses)
+        except TypeError:
+            status = self.ledger.grant_status(grant_id)
+        if isinstance(loaded, dict):
+            status = dict(status)
+            status["grant_profile_validated"] = True
         return status
+
+    def issue_grant_status_attestation(
+        self,
+        grant_id: str,
+        *,
+        signer: Any | None = None,
+        audience: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Issue a signed grant-status attestation bound to the canonical grant hash.
+
+        Returns a finalized attestation dict (FinalizedGrantStatus shape).
+        """
+        from datetime import datetime, timezone
+
+        from scientific_authorization_contracts.hashing import attach_hash
+        from scientific_authorization_contracts.status import (
+            build_status_attestation_payload,
+            require_valid_status_attestation,
+        )
+
+        from scope.errors import GrantValidationError
+        from scope.signing import Signer, verify_artifact_signature
+
+        grant = self._load_grant_from_ledger(grant_id)
+        grant_hash = grant.get("grant_hash")
+        if not grant_hash:
+            raise GrantValidationError("Persisted grant missing grant_hash")
+        status = self.grant_status(grant_id)
+        issuer_signer: Signer | None = signer or getattr(self, "_issuer_signer", None)
+        trust_root = None
+        if isinstance(grant.get("provenance"), dict):
+            trust_root = grant["provenance"].get("scope_trust_root_hash")
+        checked_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace(
+            "+00:00", "Z"
+        )
+        payload = build_status_attestation_payload(
+            grant_id=str(grant.get("grant_id") or grant_id),
+            grant_hash=str(grant_hash),
+            status=str(status.get("status") or "active"),
+            checked_at=checked_at,
+            trust_root_hash=trust_root,
+            audience=audience,
+            use_count=int(status.get("use_count") or status.get("uses_consumed") or 0),
+            maximum_uses=status.get("maximum_uses"),
+            remaining_uses=status.get("remaining_uses", status.get("cardinality_remaining")),
+            last_use_event_id=status.get("last_use_event_id"),
+            last_use_sequence=status.get("last_use_sequence"),
+            flags={
+                "revoked": bool(status.get("revoked")),
+                "expired": bool(status.get("expired")),
+                "superseded": bool(status.get("superseded")),
+            },
+            issuer_identity=(grant.get("issuer") or {}).get("issuer_identity"),
+            issuer_key_id=(
+                issuer_signer.public_key_ref()
+                if issuer_signer is not None
+                else (grant.get("issuer") or {}).get("issuer_key_id")
+            ),
+        )
+        hashed = attach_hash(payload, "status_hash")
+        if issuer_signer is None:
+            require_valid_status_attestation(hashed)
+            return hashed
+        hashed["signature_algorithm"] = "Ed25519"
+        hashed["signed_payload_hash"] = hashed["status_hash"]
+        hashed["status_signature"] = issuer_signer.sign(hashed, "status_hash")
+        if not verify_artifact_signature(
+            hashed,
+            issuer_signer,
+            hash_field="status_hash",
+            signature_field="status_signature",
+        ):
+            raise GrantValidationError("Status attestation signature verification failed")
+        require_valid_status_attestation(hashed)
+        return hashed
 
     def preflight_authorize(self, grant_id: str, action: Any) -> Any:
         """Evaluate grant containment without consuming cardinality."""
@@ -1466,12 +1578,20 @@ class ScopeEngine:
             "action": runtime.to_dict(),
             "authorization_result": {"allowed": True, "code": "allowed"},
         }
+        from scope.ledger_status import action_hash_for_runtime
+
+        # Hash of runtime action context — consume idempotency domain key component.
+        # try_consume_grant_use is only reached after successful preflight above;
+        # failed preflight must not reserve an idempotency key.
+        action_hash = action_hash_for_runtime(runtime)
+        consume_meta["action_hash"] = action_hash
         if hasattr(self.ledger, "try_consume_grant_use"):
             result = self.ledger.try_consume_grant_use(
                 grant_id_value,
                 max_uses=int(max_uses) if max_uses is not None else None,
                 metadata=consume_meta,
                 idempotency_key=idempotency_key,
+                action_hash=action_hash,
             )
             if not result.get("consumed"):
                 return AuthorizationResult(
@@ -1497,6 +1617,7 @@ class ScopeEngine:
         append_kwargs: dict[str, Any] = {
             "grant_id": grant_id_value,
             "metadata": consume_meta,
+            "action_hash": action_hash,
         }
         if idempotency_key:
             append_kwargs["idempotency_key"] = idempotency_key
