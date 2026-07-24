@@ -13,5 +13,7 @@
     "validation_status": "V0_unvalidated",
     "protocol_version": "protocol_v2",
     "project_id": "demo_project"
-  }
+  },
+  "review_trigger_hash": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+  "akta_record_hash": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
 }

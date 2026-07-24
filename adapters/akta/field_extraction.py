@@ -35,6 +35,11 @@ def extract_record_fields(record: dict[str, Any]) -> dict[str, Any]:
     return {
         "record_id": record.get("record_id"),
         "decision_id": record.get("decision_id"),
+        # Upstream AKTA content hashes — copy only; never re-canonicalize in SCOPE.
+        "akta_record_hash": _first(
+            record.get("akta_record_hash"),
+            record.get("record_hash"),
+        ),
         "requested_action": _first(
             transition.get("requested_action"), record.get("requested_action")
         ),
@@ -91,6 +96,15 @@ def extract_trigger_fields(trigger: dict[str, Any]) -> dict[str, Any]:
         "record_id": trigger.get("akta_record_id"),
         "decision_id": trigger.get("akta_decision_id"),
         "trigger_id": _first(trigger.get("trigger_id"), trigger.get("review_trigger_id")),
+        # Upstream AKTA content hashes — copy only; never re-canonicalize in SCOPE.
+        "akta_record_hash": _first(
+            trigger.get("akta_record_hash"),
+            trigger.get("record_hash"),
+        ),
+        "review_trigger_hash": _first(
+            trigger.get("review_trigger_hash"),
+            trigger.get("trigger_hash"),
+        ),
         "requested_action": trigger.get("requested_action"),
         "requested_tool": trigger.get("requested_tool"),
         "scientific_action_type": trigger.get("scientific_action_type"),

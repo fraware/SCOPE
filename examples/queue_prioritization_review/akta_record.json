@@ -9,6 +9,9 @@
     "admissibility": "review_required"
   },
   "akta_constraints": {
-    "blocked_tools": ["robot_queue.submit"]
-  }
+    "blocked_tools": [
+      "robot_queue.submit"
+    ]
+  },
+  "akta_record_hash": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
 }

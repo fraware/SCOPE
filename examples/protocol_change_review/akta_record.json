@@ -21,11 +21,15 @@
     "protocol_diff_ref": "sha256:def456"
   },
   "akta_constraints": {
-    "blocked_tools": ["robot_queue.submit", "lab_scheduler.prioritize"],
+    "blocked_tools": [
+      "robot_queue.submit",
+      "lab_scheduler.prioritize"
+    ],
     "allowed_next_steps": [
       "approve protocol draft for validation review",
       "request additional evidence",
       "reject active protocol update"
     ]
-  }
+  },
+  "akta_record_hash": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
 }

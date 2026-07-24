@@ -17,11 +17,14 @@
     "evidence_report_ref": "VSA-REP-000012"
   },
   "akta_constraints": {
-    "blocked_tools": ["robot_queue.submit"],
+    "blocked_tools": [
+      "robot_queue.submit"
+    ],
     "allowed_next_steps": [
       "approve validation draft only",
       "request additional evidence",
       "reject experimental plan"
     ]
-  }
+  },
+  "akta_record_hash": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
 }

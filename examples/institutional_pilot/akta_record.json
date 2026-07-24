@@ -13,7 +13,12 @@
   },
   "decision": {
     "admissibility": "review_required",
-    "blocked_tools": ["robot_queue.submit"],
-    "next_admissible_steps": ["approve protocol draft for validation review"]
-  }
+    "blocked_tools": [
+      "robot_queue.submit"
+    ],
+    "next_admissible_steps": [
+      "approve protocol draft for validation review"
+    ]
+  },
+  "akta_record_hash": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
 }

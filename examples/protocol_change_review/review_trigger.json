@@ -15,6 +15,10 @@
     "validation_status": "V1_literature_supported",
     "verification_status": "Q0_unchecked",
     "protocol_version": "protocol_v3",
-    "project_id": "demo_project"
-  }
+    "protocol_id": "protocol-v3",
+    "project_id": "demo_project",
+    "tenant_id": "lab-a"
+  },
+  "review_trigger_hash": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+  "akta_record_hash": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
 }
