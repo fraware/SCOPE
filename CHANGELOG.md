@@ -1,5 +1,23 @@
 # Changelog
 
+## v2.2.0 (2026-07-23)
+
+Closed-loop scientific authorization release:
+
+- **Contracts 2.2.0**: covers-based operation DAGs; `grant` / `status` / `manifest` modules; fail-closed `control_evidence`; `requires_release_manifest`; shared `scientific-authorization-manifest-v1`
+- **Immutable grants**: deep-freeze lists as tuples; `CanonicalGrantBytes`; untrusted parse re-verify
+- **Source chain**: full AKTA/packet/decision/trigger hash bindings on issuance
+- **Lifecycle**: `exhausted` replaces `used`/`consumed`; counters `use_count` / `remaining_uses`
+- **Idempotency**: `(tenant_id, grant_id, idempotency_key, action_hash)` with conflict detection
+- **Status attestations**: signed `scope-grant-status-v1` + `GET .../status-attestation`
+- **APIs**: split preflight vs authorize-and-consume (CLI + REST); check no longer consumes
+- **AKTA interop**: presence gate removed; mandatory wheel runner fails closed without strict verify
+- **Packaging**: adapters in wheel; clean-venv probe without repo `PYTHONPATH`
+- **Schema composition**: institutional grant `$ref`s envelope / manifest / status; registry-based validation helper
+- **Identity**: production org-directory lookup required; service reviewer substitution only via signed delegation
+
+See `docs/scope_2_2_release_invariant.md` and `docs/migration_2.2.md`.
+
 ## v2.0.0 (2026-07-22)
 
 Breaking authorization redesign and security hardening (release candidate toward institutional DoD):
