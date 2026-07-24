@@ -93,6 +93,11 @@
       "value_type": "boolean",
       "class": "mandatory_control"
     },
+    "requires_release_manifest": {
+      "algebra": "boolean_or",
+      "value_type": "boolean",
+      "class": "mandatory_control"
+    },
     "allow_unattended_execution": {
       "algebra": "boolean_and",
       "value_type": "boolean",

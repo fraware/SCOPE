@@ -111,13 +111,37 @@ def _generic_difference(a: Any, b: Any, _spec: dict[str, Any]) -> dict[str, Any]
 
 
 def _runtime_bool_required(expected: Any, runtime: dict[str, Any]) -> bool:
-    # Mandatory/permission booleans: if constraint is true, runtime must satisfy it.
-    key = runtime.get("_constraint_key")
+    """
+    Mandatory/permission booleans.
+
+    When the constraint requires true, evidence must be present and bound:
+    ``control_evidence.<name>.satisfied`` plus ``artifact_id``/``artifact_hash``
+    (or ``trace_id``/``trace_hash``). Missing evidence fails closed — never
+    default ``runtime.get("satisfied", True)``.
+    """
     if not bool(expected):
         return True
-    if key and key in runtime:
+    key = runtime.get("_constraint_key")
+    if not key:
+        return False
+
+    # Direct key still allowed for non-mandatory permission booleans with explicit ctx.
+    evidence_root = runtime.get("control_evidence")
+    if isinstance(evidence_root, dict) and key in evidence_root:
+        entry = evidence_root.get(key)
+        if not isinstance(entry, dict):
+            return False
+        if not bool(entry.get("satisfied")):
+            return False
+        has_artifact = bool(entry.get("artifact_id") and entry.get("artifact_hash"))
+        has_trace = bool(entry.get("trace_id") and entry.get("trace_hash"))
+        return has_artifact or has_trace
+
+    # Fail closed: required control with no bound evidence.
+    if key in runtime and not isinstance(evidence_root, dict):
+        # Explicit boolean only for permission_boolean class without evidence bag.
         return bool(runtime[key])
-    return bool(runtime.get("satisfied", True))
+    return False
 
 
 def _runtime_exact(expected: Any, runtime: dict[str, Any]) -> bool:
