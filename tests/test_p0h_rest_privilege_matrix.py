@@ -320,15 +320,38 @@ def test_bind_reviewer_blocks_impersonation():
         )
 
 
-def test_service_identity_may_delegate_reviewer():
+def test_service_identity_may_delegate_reviewer(tmp_path):
+    """Service substitution requires a signed delegation artifact (P1-15)."""
+    from scope.hash import attach_hash
+    from scope.signing import Ed25519Signer
+
+    key = tmp_path / "deleg.pem"
+    pub = tmp_path / "deleg.pub"
+    Ed25519Signer.generate_keypair(key, pub)
+    signer = Ed25519Signer(key)
+    body = {
+        "delegation_id": "dlg-1",
+        "service_id": "scope-service",
+        "reviewer_id": "bob",
+        "status": "active",
+        "public_key_path": str(pub),
+    }
+    hashed = attach_hash(body, "delegation_hash")
+    hashed["signed_payload_hash"] = hashed["delegation_hash"]
+    hashed["delegation_signature"] = signer.sign(hashed, "delegation_hash")
+
     principal = _principal(caller_id="scope-service", identity_source="service_identity")
     bound = bind_reviewer_to_principal(
-        {"reviewer_id": "bob", "role": "protocol_owner"},
+        {
+            "reviewer_id": "bob",
+            "role": "protocol_owner",
+            "service_delegation": hashed,
+        },
         principal,
-        allow_service_delegation=True,
     )
     assert bound["reviewer_id"] == "bob"
     assert "credential_evidence" in bound
+    assert bound.get("service_delegation_verified")
 
 
 def test_cross_tenant_header_spoof_ignored(client, monkeypatch):

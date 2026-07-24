@@ -245,6 +245,7 @@ def grant_issue(packet: str, decision: str, out: str, policy: str) -> None:
 def grant_check(
     grant: str, requested_tool: str, context: str | None, policy: str, ledger: str | None
 ) -> None:
+    """Legacy offline check against a grant file (non-consuming). Prefer preflight."""
     engine = _engine(policy, ledger)
     ctx = _load_json(context) if context else {}
     ok = engine.check_grant(_load_json(grant), requested_tool, ctx)
@@ -253,6 +254,58 @@ def grant_check(
         sys.exit(0)
     click.echo("BLOCKED")
     sys.exit(1)
+
+
+@grant_group.command("preflight")
+@click.option("--grant-id", required=True)
+@click.option("--action", required=True, type=click.Path(exists=True))
+@click.option("--ledger", required=True, type=click.Path(exists=True))
+@click.option("--policy", default="policy/", type=click.Path(exists=True))
+def grant_preflight(grant_id: str, action: str, ledger: str, policy: str) -> None:
+    """Non-consuming ledger-bound preflight."""
+    engine = _engine(policy, ledger)
+    result = engine.preflight_authorize(grant_id, _load_json(action))
+    click.echo(json.dumps(result.to_dict() if hasattr(result, "to_dict") else result, indent=2))
+    sys.exit(0 if getattr(result, "allowed", False) else 1)
+
+
+@grant_group.command("authorize-and-consume")
+@click.option("--grant-id", required=True)
+@click.option("--action", required=True, type=click.Path(exists=True))
+@click.option("--idempotency-key", required=True)
+@click.option("--ledger", required=True, type=click.Path(exists=True))
+@click.option("--policy", default="policy/", type=click.Path(exists=True))
+def grant_authorize_and_consume(
+    grant_id: str, action: str, idempotency_key: str, ledger: str, policy: str
+) -> None:
+    """Authorize and atomically consume one use."""
+    engine = _engine(policy, ledger)
+    result = engine.authorize_and_consume(grant_id, _load_json(action), idempotency_key)
+    click.echo(json.dumps(result.to_dict() if hasattr(result, "to_dict") else result, indent=2))
+    sys.exit(0 if getattr(result, "allowed", False) else 1)
+
+
+@grant_group.command("status-attestation")
+@click.option("--grant-id", required=True)
+@click.option("--ledger", required=True, type=click.Path(exists=True))
+@click.option("--policy", default="policy/", type=click.Path(exists=True))
+@click.option("--audience", default=None)
+@click.option("--issuer-key", type=click.Path(exists=True), default=None)
+def grant_status_attestation_cmd(
+    grant_id: str,
+    ledger: str,
+    policy: str,
+    audience: str | None,
+    issuer_key: str | None,
+) -> None:
+    from scope.signing import Ed25519Signer
+
+    engine = _engine(policy, ledger)
+    signer = Ed25519Signer(issuer_key) if issuer_key else None
+    att = engine.issue_grant_status_attestation(
+        grant_id, signer=signer, audience=audience
+    )
+    click.echo(json.dumps(att, indent=2))
 
 
 @grant_group.command("revoke")

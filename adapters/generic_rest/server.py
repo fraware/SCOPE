@@ -26,6 +26,7 @@ from scope.rest_auth import (
     resolve_principal_from_request,
     reviewer_from_authenticated_principal,
 )
+from scope.schema_util import schemas_dir
 from scope.signing import Ed25519PublicVerifier, Ed25519Signer
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,6 @@ app = FastAPI(title="SCOPE REST API", version=__version__)
 _engine_factory = EngineFactory()
 _engine: ScopeEngine | None = None
 _request_context: ContextVar[Request | None] = ContextVar("scope_request", default=None)
-_SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "schemas"
 
 
 @app.on_event("startup")
@@ -245,11 +245,14 @@ def _bind_reviewer(
     # Dev anonymous principals have no verified identity — caller JSON is the source.
     if principal.identity_source == "caller_json":
         return dict(claimed or {})
-    allow_delegation = principal.identity_source == "service_identity"
+    # Service identities may substitute reviewer_id only with a signed delegation
+    # artifact on the request (never via environment flag alone).
+    claimed_fields = dict(claimed or {})
     return reviewer_from_authenticated_principal(
         principal,
-        claimed_fields=claimed,
-        allow_service_delegation=allow_delegation,
+        claimed_fields=claimed_fields,
+        allow_service_delegation=False,
+        service_delegation=claimed_fields.get("service_delegation"),
     )
 
 
@@ -604,26 +607,93 @@ def issue_grant(req: GrantIssueRequest) -> dict[str, Any]:
 
 @app.post("/v0/grants/check", dependencies=[Depends(_perm("grants:check"))])
 def check_grant(req: GrantCheckRequest) -> dict[str, Any]:
-    """Authorize by grant_id + RuntimeActionContext (ledger-bound)."""
+    """
+    Preflight authorize by grant_id + RuntimeActionContext (ledger-bound).
+
+    ``consume=true`` is rejected in SCOPE 2.2 — use POST /v0/grants/authorize-and-consume.
+    """
     try:
         engine = get_engine()
         action = dict(req.action)
         if "requested_tool" not in action:
             raise HTTPException(status_code=400, detail="action.requested_tool required")
         if req.consume:
-            if not req.idempotency_key:
-                raise HTTPException(
-                    status_code=400,
-                    detail="idempotency_key required when consume=true",
-                )
-            result = engine.authorize_and_consume(
-                req.grant_id, action, req.idempotency_key
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "consume=true is removed from POST /v0/grants/check; "
+                    "use POST /v0/grants/preflight or POST /v0/grants/authorize-and-consume"
+                ),
             )
-        else:
-            result = engine.preflight_authorize(req.grant_id, action)
+        result = engine.preflight_authorize(req.grant_id, action)
         return result.to_dict() if hasattr(result, "to_dict") else dict(result)
     except HTTPException:
         raise
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@app.post("/v0/grants/preflight", dependencies=[Depends(_perm("grants:check"))])
+def preflight_grant(req: GrantCheckRequest) -> dict[str, Any]:
+    """Non-consuming containment check."""
+    try:
+        action = dict(req.action)
+        if "requested_tool" not in action:
+            raise HTTPException(status_code=400, detail="action.requested_tool required")
+        result = get_engine().preflight_authorize(req.grant_id, action)
+        return result.to_dict() if hasattr(result, "to_dict") else dict(result)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+class GrantConsumeRequest(BaseModel):
+    grant_id: str
+    action: dict[str, Any]
+    idempotency_key: str
+
+
+@app.post(
+    "/v0/grants/authorize-and-consume",
+    dependencies=[Depends(_perm("grants:check"))],
+)
+def authorize_and_consume_grant(req: GrantConsumeRequest) -> dict[str, Any]:
+    """Authorize and atomically consume one grant use."""
+    try:
+        action = dict(req.action)
+        if "requested_tool" not in action:
+            raise HTTPException(status_code=400, detail="action.requested_tool required")
+        if not req.idempotency_key or not str(req.idempotency_key).strip():
+            raise HTTPException(status_code=400, detail="idempotency_key required")
+        result = get_engine().authorize_and_consume(
+            req.grant_id, action, req.idempotency_key
+        )
+        return result.to_dict() if hasattr(result, "to_dict") else dict(result)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@app.get("/v0/grants/{grant_id}/status", dependencies=[Depends(_perm("grants:check"))])
+def grant_status(grant_id: str) -> dict[str, Any]:
+    return get_engine().grant_status(grant_id)
+
+
+@app.get(
+    "/v0/grants/{grant_id}/status-attestation",
+    dependencies=[Depends(_perm("grants:check"))],
+)
+def grant_status_attestation(
+    grant_id: str,
+    audience: str | None = None,
+) -> dict[str, Any]:
+    try:
+        signer = _issuer_signer_from_env()
+        return get_engine().issue_grant_status_attestation(
+            grant_id, signer=signer, audience=audience
+        )
     except Exception as exc:
         raise _http_error(exc) from exc
 
@@ -641,11 +711,6 @@ def revoke_grant(req: GrantRevokeRequest) -> dict[str, Any]:
         reason=req.reason,
         reviewer_withdrawal=req.reviewer_withdrawal,
     )
-
-
-@app.get("/v0/grants/{grant_id}/status", dependencies=[Depends(_perm("grants:check"))])
-def grant_status(grant_id: str) -> dict[str, Any]:
-    return get_engine().grant_status(grant_id)
 
 
 @app.post("/v0/grants/sign", dependencies=[Depends(_perm("grants:issue"))])
@@ -1008,7 +1073,7 @@ def validate_pf_export_endpoint(body: dict[str, Any]) -> dict[str, str]:
 
     grant = body["grant"]
     obligation = body.get("obligation") or export_pf_obligation(grant)
-    schema = _SCHEMAS_DIR / "pf_scope_obligation.schema.json"
+    schema = schemas_dir() / "pf_scope_obligation.schema.json"
     validate_pf_export(obligation, grant, schema if schema.exists() else None)
     return {"status": "valid"}
 
@@ -1030,7 +1095,7 @@ def export_pcs(req: PcsExportRequest) -> dict[str, str]:
         registry_hash=engine.policy.reviewer_key_registry_hash,
     )
     if req.run_validation:
-        schema = _SCHEMAS_DIR / "pcs_scope_artifact.schema.json"
+        schema = schemas_dir() / "pcs_scope_artifact.schema.json"
         validate_pcs_export(tmp, schema if schema.exists() else None)
     return {"path": str(tmp), "validated": str(req.run_validation).lower()}
 
@@ -1051,7 +1116,7 @@ def validate_pcs_export_endpoint(body: dict[str, Any]) -> dict[str, str]:
         registry_version=engine.policy.reviewer_key_registry_version,
         registry_hash=engine.policy.reviewer_key_registry_hash,
     )
-    schema = _SCHEMAS_DIR / "pcs_scope_artifact.schema.json"
+    schema = schemas_dir() / "pcs_scope_artifact.schema.json"
     validate_pcs_export(tmp, schema if schema.exists() else None)
     return {"status": "valid", "path": str(tmp)}
 
