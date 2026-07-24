@@ -48,7 +48,7 @@ def _engine_with_reviewers(
             "public_key_ref": signer.public_key_ref(),
             "public_key_file": str(pub),
             "status": "active",
-            "tenant_id": "default",
+            "tenant_id": "lab-a",
         }
         members[rid] = {"roles": roles}
     (policy_dir / "reviewer_key_registry.yaml").write_text(
@@ -56,7 +56,7 @@ def _engine_with_reviewers(
     )
     org_rbac = {
         "version": "scope-core-v1.0",
-        "org_units": {"test_lab": {"tenant_id": "default", "members": members}},
+        "org_units": {"test_lab": {"tenant_id": "lab-a", "members": members}},
         "delegations": [],
         "role_permissions": {
             role: {"can_submit_decisions": True, "can_vote_in_session": True}
@@ -71,6 +71,7 @@ def _engine_with_reviewers(
     )
     return ScopeEngine.from_policy_dir(
         policy_dir,
+        tenant_id="lab-a",
         require_production_deps=False,
         stored_manifest_path=manifest_path,
         manifest_public_key_path=mpub,
@@ -80,17 +81,25 @@ def _engine_with_reviewers(
 
 def _a6_packet(engine: ScopeEngine):
     trigger = {
+        "trigger_id": "AKTA-REVTRIG-A6",
         "akta_admissibility": "review_required",
         "scientific_action_type": "A6_experimental_planning",
         "requested_action": "plan_validation",
         "requested_tool": "experiment_planner.create_validation_plan",
         "requested_scope": "single_validation_plan",
+        "review_trigger_hash": "sha256:" + ("b2" * 32),
+        "akta_record_hash": "sha256:" + ("a1" * 32),
         "scientific_context": {
             "protocol_version": "protocol_v1",
+            "project_id": "demo_project",
             "evidence_state": "E1_hypothesis",
         },
     }
-    record = {"record_id": "AKTA-A6", "scientific_action_type": "A6_experimental_planning"}
+    record = {
+        "record_id": "AKTA-A6",
+        "scientific_action_type": "A6_experimental_planning",
+        "akta_record_hash": "sha256:" + ("a1" * 32),
+    }
     return engine.create_packet(record, trigger)
 
 

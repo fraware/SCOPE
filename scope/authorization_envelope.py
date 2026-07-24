@@ -76,7 +76,15 @@ from scientific_authorization_contracts.expiration import (
     normalize_expiration as _normalize_expiration,
 )
 from scientific_authorization_contracts.expiration import parse_iso_utc as _parse_iso_utc
-from scientific_authorization_contracts.operations import operation_rank as _operation_rank
+from scientific_authorization_contracts.operations import (
+    operation_covers as _operation_covers,
+)
+from scientific_authorization_contracts.operations import (
+    operation_is_narrower_or_equal as _operation_is_narrower_or_equal,
+)
+from scientific_authorization_contracts.operations import (
+    operation_rank as _operation_rank,
+)
 from scientific_authorization_contracts.targets import (
     normalize_target as _normalize_target,
 )
@@ -263,3 +271,9 @@ def schema_provenance_fields() -> dict[str, str]:
 
 def constraint_is_narrower(inner: dict[str, Any], outer: dict[str, Any]) -> bool:
     return constraint_contains(outer, inner)
+
+
+# Covers-based operation algebra (re-exported for SCOPE callers).
+operation_covers = _operation_covers
+operation_is_narrower_or_equal = _operation_is_narrower_or_equal
+operation_rank = _operation_rank

@@ -120,23 +120,19 @@ def validate_akta_contract_live(
     Live AKTA contract validation when ``AKTA_REPO_PATH`` is configured.
 
     Without a sibling AKTA repo, returns an explicit skip reason (not a pass).
+    Presence of a nonempty checkout without a validator fails closed (SCOPE 2.2).
+    Prefer ``scripts/run_akta_interop_conformance.py`` for wheel-level interop.
     """
     repo = akta_repo_path()
     if repo is None:
         return False, f"Skipped: {AKTA_REPO_ENV} not set or path missing"
     validator = _find_validator(repo, AKTA_VALIDATOR_CANDIDATES)
     if validator is None:
-        try:
-            non_empty = any(repo.iterdir())
-        except OSError:
-            non_empty = False
-        if non_empty:
-            return (
-                True,
-                "AKTA live contract: repository present "
-                "(no validator script; presence gate satisfied)",
-            )
-        return False, f"Skipped: empty AKTA repo at {repo}"
+        return (
+            False,
+            f"Failed: AKTA repo at {repo} has no strict validator "
+            f"(candidates={list(AKTA_VALIDATOR_CANDIDATES)}); presence is not a pass",
+        )
     work = tmp_dir or Path(".scope/live_validation")
     work.mkdir(parents=True, exist_ok=True)
     packet_path = work / "scope_packet.json"

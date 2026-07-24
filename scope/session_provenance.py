@@ -45,9 +45,17 @@ def validate_session_grant_provenance(
     if session_id:
         missing_source = [
             field
-            for field in ("contributing_decision_ids", "quorum_policy_hash", "resolution_hash")
+            for field in (
+                "contributing_decision_ids",
+                "contributing_decision_hashes",
+                "quorum_policy_hash",
+            )
             if field not in source
         ]
+        if "resolution_hash" not in source and "session_resolution_hash" not in source:
+            missing_source.append("session_resolution_hash")
+        if "session_resolution_id" not in source:
+            missing_source.append("session_resolution_id")
         if missing_source:
             raise GrantValidationError(
                 "Grant source.session_id requires session provenance fields: "

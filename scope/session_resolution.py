@@ -137,6 +137,7 @@ def build_session_resolution_artifact(
 
     artifact: dict[str, Any] = {
         "session_id": session_id,
+        "session_resolution_id": f"{session_id}-resolution",
         "packet_id": packet_id,
         "packet_hash": packet_hash,
         "verified_decision_ids": list(verified_decision_ids),
