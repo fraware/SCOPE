@@ -218,17 +218,19 @@ def bind_reviewer_to_principal(
     principal: AuthenticatedPrincipal,
     *,
     allow_service_delegation: bool = False,
+    service_delegation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Bind reviewer identity to the authenticated principal.
 
     A user must not submit a decision on behalf of another reviewer by changing
-    the request reviewer dictionary unless a formal service delegation exists.
+    the request reviewer dictionary unless a formal signed service delegation exists.
     """
     return reviewer_from_authenticated_principal(
         principal,
         claimed_fields=reviewer,
         allow_service_delegation=allow_service_delegation,
+        service_delegation=service_delegation,
     )
 
 
@@ -276,30 +278,49 @@ def reviewer_from_authenticated_principal(
     *,
     claimed_fields: dict[str, Any] | None = None,
     allow_service_delegation: bool = False,
+    service_delegation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Build reviewer identity from the authenticated principal.
 
     Caller-supplied reviewer JSON must not reconstruct reviewer_id / subject /
     tenant after authentication. Non-identity fields (display name, etc.) may
-    be carried through. Service identities may delegate reviewer_id only when
-    ``allow_service_delegation`` is True.
+    be carried through. Service identities may delegate reviewer_id only via a
+    verified signed delegation artifact — never by environment flag alone.
     """
     claimed = dict(claimed_fields or {})
-    extras = {k: v for k, v in claimed.items() if k not in _CALLER_IDENTITY_FIELDS}
+    extras = {
+        k: v
+        for k, v in claimed.items()
+        if k not in _CALLER_IDENTITY_FIELDS and k != "service_delegation"
+    }
+    delegation_artifact = service_delegation or claimed.get("service_delegation")
 
-    if principal.identity_source == "service_identity" and allow_service_delegation:
+    if principal.identity_source == "service_identity":
         rid = claimed.get("reviewer_id")
-        if not rid:
-            raise ScopeValidationError(
-                "Service identity delegation requires an explicit reviewer_id"
+        substituting = bool(rid) and str(rid) != principal.caller_id
+        if substituting:
+            if not allow_service_delegation and not delegation_artifact:
+                raise ScopeValidationError(
+                    "Service identity reviewer substitution requires a signed "
+                    "delegation artifact; environment flags alone are insufficient"
+                )
+            from scope.institutional_identity import verify_signed_service_delegation
+
+            verified = verify_signed_service_delegation(
+                dict(delegation_artifact or {}),
+                service_id=principal.caller_id,
+                reviewer_id=str(rid),
             )
-        role = claimed.get("role") or (principal.roles[0] if principal.roles else None)
-        if not role:
-            raise ScopeValidationError("Delegated reviewer requires a role")
-        bound = {**extras, "reviewer_id": str(rid), "role": str(role)}
-        bound["credential_evidence"] = credential_evidence_from_principal(principal)
-        return bound
+            role = claimed.get("role") or (
+                principal.roles[0] if principal.roles else None
+            )
+            if not role:
+                raise ScopeValidationError("Delegated reviewer requires a role")
+            bound = {**extras, "reviewer_id": str(rid), "role": str(role)}
+            bound["credential_evidence"] = credential_evidence_from_principal(principal)
+            bound["service_delegation_verified"] = verified
+            return bound
 
     if claimed.get("reviewer_id") and str(claimed["reviewer_id"]) != principal.caller_id:
         raise ScopeValidationError(

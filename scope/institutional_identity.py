@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
+import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,7 +11,7 @@ from typing import Any, Protocol, runtime_checkable
 import yaml
 
 from scope.errors import ScopeValidationError
-from scope.hash import compute_hash
+from scope.hash import attach_hash, compute_hash, verify_hash
 from scope.rbac import load_org_rbac, resolve_effective_roles
 
 
@@ -153,6 +153,16 @@ class DirectoryIdentityResolver:
         roles = sorted(resolve_effective_roles(rid, self.policy_dir))
         delegation_ids = _active_delegation_ids(org_rbac, rid)
 
+        from scope.config import is_production_mode
+
+        # Production grants require a verified org-directory membership (or an
+        # active directory delegation). Environment flags must not substitute.
+        if is_production_mode() and unit is None and not delegation_ids:
+            raise ScopeValidationError(
+                f"Production grants require verified organizational-directory "
+                f"lookup for reviewer '{rid}'; not found in org directory"
+            )
+
         # Prefer directory/registry tenant facts over caller-supplied hints so
         # expected-tenant checks in verification can detect mismatches.
         resolved_tenant = (
@@ -213,3 +223,111 @@ def default_identity_resolver(
 ) -> DirectoryIdentityResolver:
     """Default production-ready directory resolver bound to a policy tree."""
     return DirectoryIdentityResolver(policy_dir, default_tenant_id=tenant_id)
+
+
+def _env_flag_true(name: str) -> bool:
+    return os.environ.get(name, "").lower() in ("1", "true", "yes", "on")
+
+
+def verify_signed_service_delegation(
+    delegation: dict[str, Any],
+    *,
+    service_id: str,
+    reviewer_id: str,
+    public_key_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """
+    Verify a signed service→reviewer delegation artifact.
+
+    Environment flags alone (e.g. ``SCOPE_ALLOW_SERVICE_REVIEWER_SUBSTITUTION``)
+    must never authorize reviewer substitution without this signed artifact.
+    """
+    if _env_flag_true("SCOPE_ALLOW_SERVICE_REVIEWER_SUBSTITUTION") and not delegation:
+        raise ScopeValidationError(
+            "SCOPE_ALLOW_SERVICE_REVIEWER_SUBSTITUTION alone cannot authorize "
+            "reviewer substitution; a signed service delegation artifact is required"
+        )
+    if not isinstance(delegation, dict) or not delegation:
+        raise ScopeValidationError(
+            "Service identity reviewer substitution requires a signed "
+            "delegation artifact"
+        )
+
+    required = ("delegation_id", "service_id", "reviewer_id", "delegation_signature")
+    missing = [k for k in required if not delegation.get(k)]
+    if missing:
+        raise ScopeValidationError(
+            "Signed service delegation missing required fields: " + ", ".join(missing)
+        )
+    if str(delegation.get("service_id")) != str(service_id):
+        raise ScopeValidationError(
+            f"Service delegation service_id {delegation.get('service_id')!r} "
+            f"does not match authenticated service {service_id!r}"
+        )
+    if str(delegation.get("reviewer_id")) != str(reviewer_id):
+        raise ScopeValidationError(
+            f"Service delegation reviewer_id {delegation.get('reviewer_id')!r} "
+            f"does not match claimed reviewer {reviewer_id!r}"
+        )
+
+    status = str(delegation.get("status", "active")).lower()
+    if status in ("revoked", "expired", "disabled"):
+        raise ScopeValidationError(f"Service delegation is {status}")
+
+    valid_until = delegation.get("valid_until")
+    if valid_until:
+        try:
+            until = datetime.fromisoformat(str(valid_until).replace("Z", "+00:00"))
+            if datetime.now(timezone.utc) > until:
+                raise ScopeValidationError("Service delegation has expired")
+        except ValueError as exc:
+            raise ScopeValidationError(
+                f"Invalid service delegation valid_until: {valid_until!r}"
+            ) from exc
+
+    check = dict(delegation)
+    if "delegation_hash" not in check:
+        check = attach_hash(check, "delegation_hash")
+    elif not verify_hash(check, "delegation_hash"):
+        raise ScopeValidationError("Service delegation_hash mismatch")
+
+    key_path = public_key_path or delegation.get("public_key_path") or delegation.get(
+        "issuer_public_key_path"
+    )
+    if key_path is None:
+        # Signature presence is still required; without a key we fail closed.
+        raise ScopeValidationError(
+            "Signed service delegation requires public_key_path for verification"
+        )
+
+    from scope.signing import Ed25519PublicVerifier, verify_artifact_signature
+
+    verifier = Ed25519PublicVerifier(Path(str(key_path)))
+    check.setdefault("signed_payload_hash", check.get("delegation_hash"))
+    # verify_artifact_signature expects reviewer_public_key_ref or issuer_key_id.
+    check.setdefault("reviewer_public_key_ref", verifier.public_key_ref())
+    if not verify_artifact_signature(
+        check,
+        verifier,
+        hash_field="delegation_hash",
+        signature_field="delegation_signature",
+    ):
+        # Retry with issuer-style key binding for institutional delegations.
+        check["issuer"] = {"issuer_key_id": verifier.public_key_ref()}
+        if not verify_artifact_signature(
+            check,
+            verifier,
+            hash_field="delegation_hash",
+            signature_field="delegation_signature",
+        ):
+            raise ScopeValidationError(
+                "Service delegation signature verification failed"
+            )
+
+    return {
+        "delegation_id": str(delegation["delegation_id"]),
+        "service_id": str(service_id),
+        "reviewer_id": str(reviewer_id),
+        "delegation_hash": check.get("delegation_hash"),
+        "verified_at": _utc_now(),
+    }
