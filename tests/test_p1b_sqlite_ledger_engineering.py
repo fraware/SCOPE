@@ -106,7 +106,7 @@ def test_sqlite_migration_from_legacy_outbox(tmp_path: Path) -> None:
     ver = ledger._conn.execute("SELECT MAX(version) AS v FROM schema_migrations").fetchone()[
         "v"
     ]
-    assert int(ver) >= 2
+    assert int(ver) >= 3
     ledger.close()
 
 

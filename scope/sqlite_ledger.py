@@ -17,6 +17,11 @@ from scope.ledger_sinks import (
     LedgerDeliveryError,
     is_high_risk_ledger_event,
 )
+from scope.ledger_status import (
+    build_grant_status,
+    maximum_uses_from_grant,
+    resolve_consume_idempotency,
+)
 
 
 def _utc_now() -> str:
@@ -33,11 +38,10 @@ CREATE TABLE IF NOT EXISTS ledger_events (
     event_hash TEXT NOT NULL UNIQUE,
     previous_event_hash TEXT NOT NULL,
     idempotency_key TEXT,
+    grant_id TEXT,
+    action_hash TEXT,
     created_at TEXT NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_idempotency
-    ON ledger_events(tenant_id, idempotency_key)
-    WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_ledger_tenant_seq ON ledger_events(tenant_id, seq);
 CREATE INDEX IF NOT EXISTS idx_ledger_grant ON ledger_events(event_type);
 
@@ -70,7 +74,17 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 );
 """
 
+# Consume idempotency unique index is applied after column migrations so legacy
+# databases (pre-grant_id) do not fail CREATE INDEX during executescript(SCHEMA).
+_CONSUME_IDEMPOTENCY_INDEX_SQL = """
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_consume_idempotency
+    ON ledger_events(tenant_id, grant_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL AND event_type = 'grant_used' AND grant_id IS NOT NULL;
+"""
+
 # Incremental migrations for databases created before SCHEMA_VERSION.
+# v3: grant_id + action_hash columns; replace tenant-only idempotency unique index
+# with grant-scoped consume domain (see docs/migration_2.2.md).
 _MIGRATIONS: list[tuple[int, str, str]] = [
     (
         2,
@@ -82,9 +96,18 @@ _MIGRATIONS: list[tuple[int, str, str]] = [
         ALTER TABLE outbox ADD COLUMN ack_json TEXT;
         """,
     ),
+    (
+        3,
+        "consume_idempotency_domain_action_hash",
+        """
+        ALTER TABLE ledger_events ADD COLUMN grant_id TEXT;
+        ALTER TABLE ledger_events ADD COLUMN action_hash TEXT;
+        DROP INDEX IF EXISTS idx_ledger_idempotency;
+        """,
+    ),
 ]
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class SqliteScopeLedger:
@@ -135,14 +158,23 @@ class SqliteScopeLedger:
             current = self._applied_schema_version()
             # Fresh databases created with current SCHEMA already have new columns;
             # seed baseline version so migrations are not re-applied incorrectly.
-            cols = {
+            outbox_cols = {
                 r["name"]
                 for r in self._conn.execute("PRAGMA table_info(outbox)").fetchall()
             }
+            ledger_cols = {
+                r["name"]
+                for r in self._conn.execute("PRAGMA table_info(ledger_events)").fetchall()
+            }
             if current < 1:
                 current = 1
-            if "dead_lettered_at" in cols and current < SCHEMA_VERSION:
-                # Schema already includes v2 columns (new create path).
+            # Full current SCHEMA (includes 2.2 action_hash / grant_id) — bootstrap only.
+            fresh_current = (
+                "dead_lettered_at" in outbox_cols
+                and "action_hash" in ledger_cols
+                and "grant_id" in ledger_cols
+            )
+            if fresh_current and current < SCHEMA_VERSION:
                 self._conn.execute(
                     "INSERT OR IGNORE INTO schema_migrations "
                     "(version, applied_at, description) VALUES (?, ?, ?)",
@@ -152,6 +184,7 @@ class SqliteScopeLedger:
                     "CREATE INDEX IF NOT EXISTS idx_outbox_pending "
                     "ON outbox(tenant_id, delivered_at, dead_lettered_at, next_attempt_at)"
                 )
+                self._conn.executescript(_CONSUME_IDEMPOTENCY_INDEX_SQL)
                 self._conn.commit()
                 return
             for version, description, sql in _MIGRATIONS:
@@ -163,6 +196,10 @@ class SqliteScopeLedger:
                     # Column may already exist on partially migrated DBs.
                     if "duplicate column" not in str(exc).lower():
                         raise
+                # Backfill grant_id / action_hash from event_json when upgrading to v3.
+                if version == 3:
+                    self._backfill_consume_idempotency_columns()
+                    self._conn.executescript(_CONSUME_IDEMPOTENCY_INDEX_SQL)
                 self._conn.execute(
                     "INSERT OR REPLACE INTO schema_migrations "
                     "(version, applied_at, description) VALUES (?, ?, ?)",
@@ -173,8 +210,34 @@ class SqliteScopeLedger:
                 "CREATE INDEX IF NOT EXISTS idx_outbox_pending "
                 "ON outbox(tenant_id, delivered_at, dead_lettered_at, next_attempt_at)"
             )
+            # Ensure consume index exists even if already at SCHEMA_VERSION.
+            ledger_cols = {
+                r["name"]
+                for r in self._conn.execute("PRAGMA table_info(ledger_events)").fetchall()
+            }
+            if "grant_id" in ledger_cols and "action_hash" in ledger_cols:
+                self._conn.executescript(_CONSUME_IDEMPOTENCY_INDEX_SQL)
             self._conn.commit()
 
+    def _backfill_consume_idempotency_columns(self) -> None:
+        """Populate grant_id / action_hash columns from existing event_json rows."""
+        rows = self._conn.execute(
+            "SELECT seq, event_json FROM ledger_events "
+            "WHERE grant_id IS NULL OR action_hash IS NULL"
+        ).fetchall()
+        for row in rows:
+            event = json.loads(row["event_json"])
+            grant_id = event.get("grant_id")
+            action_hash = event.get("action_hash") or (event.get("metadata") or {}).get(
+                "action_hash"
+            )
+            if grant_id is None and action_hash is None:
+                continue
+            self._conn.execute(
+                "UPDATE ledger_events SET grant_id = COALESCE(grant_id, ?), "
+                "action_hash = COALESCE(action_hash, ?) WHERE seq = ?",
+                (grant_id, action_hash, row["seq"]),
+            )
     def _bound_tenant(self, tenant_id: str | None) -> str:
         """Mandatory tenant binding — cross-tenant access cannot omit WHERE."""
         tenant = str(tenant_id or self.tenant_id).strip()
@@ -237,6 +300,7 @@ class SqliteScopeLedger:
         metadata: dict[str, Any] | None = None,
         tenant_id: str | None = None,
         idempotency_key: str | None = None,
+        action_hash: str | None = None,
         enqueue_outbox: bool = True,
     ) -> dict[str, Any]:
         tenant = self._bound_tenant(tenant_id)
@@ -244,11 +308,19 @@ class SqliteScopeLedger:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
                 if idempotency_key:
-                    existing = self._conn.execute(
-                        "SELECT event_json FROM ledger_events "
-                        "WHERE tenant_id = ? AND idempotency_key = ?",
-                        (tenant, idempotency_key),
-                    ).fetchone()
+                    if event_type == "grant_used" and grant_id:
+                        existing = self._conn.execute(
+                            "SELECT event_json, action_hash FROM ledger_events "
+                            "WHERE tenant_id = ? AND grant_id = ? AND idempotency_key = ? "
+                            "AND event_type = 'grant_used'",
+                            (tenant, grant_id, idempotency_key),
+                        ).fetchone()
+                    else:
+                        existing = self._conn.execute(
+                            "SELECT event_json, action_hash FROM ledger_events "
+                            "WHERE tenant_id = ? AND idempotency_key = ?",
+                            (tenant, idempotency_key),
+                        ).fetchone()
                     if existing:
                         self._conn.execute("COMMIT")
                         payload: dict[str, Any] = json.loads(existing["event_json"])
@@ -272,8 +344,12 @@ class SqliteScopeLedger:
                     event["decision_id"] = decision_id
                 if grant_id:
                     event["grant_id"] = grant_id
-                if metadata:
-                    event["metadata"] = metadata
+                meta = dict(metadata or {})
+                if action_hash:
+                    event["action_hash"] = action_hash
+                    meta.setdefault("action_hash", action_hash)
+                if meta:
+                    event["metadata"] = meta
 
                 # Local-commit-first: persist event (+ outbox) then async deliver.
                 use_outbox = bool(
@@ -302,8 +378,8 @@ class SqliteScopeLedger:
                 self._conn.execute(
                     "INSERT INTO ledger_events "
                     "(event_id, tenant_id, event_type, event_json, event_hash, "
-                    "previous_event_hash, idempotency_key, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "previous_event_hash, idempotency_key, grant_id, action_hash, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         event["event_id"],
                         tenant,
@@ -312,6 +388,8 @@ class SqliteScopeLedger:
                         event["event_hash"],
                         event["previous_event_hash"],
                         idempotency_key,
+                        grant_id,
+                        action_hash or event.get("action_hash"),
                         event["timestamp"],
                     ),
                 )
@@ -416,8 +494,8 @@ class SqliteScopeLedger:
                 self._conn.execute(
                     "INSERT INTO ledger_events "
                     "(event_id, tenant_id, event_type, event_json, event_hash, "
-                    "previous_event_hash, idempotency_key, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "previous_event_hash, idempotency_key, grant_id, action_hash, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         event["event_id"],
                         tenant,
@@ -426,6 +504,8 @@ class SqliteScopeLedger:
                         event["event_hash"],
                         event["previous_event_hash"],
                         f"auth:{grant.get('grant_id')}",
+                        grant.get("grant_id"),
+                        None,
                         now,
                     ),
                 )
@@ -639,14 +719,15 @@ class SqliteScopeLedger:
         tenant_id: str | None = None,
         actor_id: str | None = None,
         idempotency_key: str | None = None,
+        action_hash: str | None = None,
         enqueue_outbox: bool = True,
     ) -> dict[str, Any]:
         """
         Atomically consume one grant use under BEGIN IMMEDIATE.
 
-        Returns ``{"consumed": True, "uses": N, "event": ...}`` or
-        ``{"consumed": False, "uses": N, "code": "cardinality_exhausted", ...}``.
-        Same ``idempotency_key`` returns the original consume without a second use.
+        Idempotency domain is ``(tenant_id, grant_id, idempotency_key)`` with
+        ``action_hash`` conflict detection (SCOPE 2.2). Same key+action replays;
+        same key+different action returns ``idempotency_conflict``.
         """
         tenant = self._bound_tenant(tenant_id)
         with self._lock:
@@ -654,20 +735,35 @@ class SqliteScopeLedger:
                 self._conn.execute("BEGIN IMMEDIATE")
                 if idempotency_key:
                     existing = self._conn.execute(
-                        "SELECT event_json FROM ledger_events "
-                        "WHERE tenant_id = ? AND idempotency_key = ?",
-                        (tenant, idempotency_key),
+                        "SELECT event_json, action_hash FROM ledger_events "
+                        "WHERE tenant_id = ? AND grant_id = ? AND idempotency_key = ? "
+                        "AND event_type = 'grant_used'",
+                        (tenant, grant_id, idempotency_key),
                     ).fetchone()
-                    if existing:
+                    if existing is None:
+                        # Legacy rows may lack grant_id column backfill.
+                        existing = self._conn.execute(
+                            "SELECT event_json, action_hash FROM ledger_events "
+                            "WHERE tenant_id = ? AND idempotency_key = ? "
+                            "AND event_type = 'grant_used'",
+                            (tenant, idempotency_key),
+                        ).fetchone()
+                        if existing is not None:
+                            legacy = json.loads(existing["event_json"])
+                            if legacy.get("grant_id") != grant_id:
+                                existing = None
+                    if existing is not None:
                         event = json.loads(existing["event_json"])
+                        if existing["action_hash"] and not event.get("action_hash"):
+                            event["action_hash"] = existing["action_hash"]
+                        classified = resolve_consume_idempotency(
+                            existing_event=event,
+                            action_hash=action_hash,
+                        )
+                        assert classified is not None
                         self._conn.execute("COMMIT")
-                        uses = self._grant_use_count_unlocked(tenant, grant_id)
-                        return {
-                            "consumed": True,
-                            "uses": uses,
-                            "event": event,
-                            "idempotent_replay": True,
-                        }
+                        classified["uses"] = self._grant_use_count_unlocked(tenant, grant_id)
+                        return classified
 
                 # Status gate under the same lock (revocation / withdrawal / supersession).
                 status_rows = self._conn.execute(
@@ -712,6 +808,9 @@ class SqliteScopeLedger:
                     and self._delivering
                     and self._delivering.remote_sinks
                 )
+                meta = dict(metadata or {})
+                if action_hash:
+                    meta.setdefault("action_hash", action_hash)
                 event: dict[str, Any] = {
                     "event_id": new_event_id(),
                     "timestamp": now,
@@ -723,25 +822,54 @@ class SqliteScopeLedger:
                 }
                 if actor_id:
                     event["actor_id"] = actor_id
-                if metadata:
-                    event["metadata"] = metadata
+                if action_hash:
+                    event["action_hash"] = action_hash
+                if meta:
+                    event["metadata"] = meta
                 event = attach_hash(event, "event_hash")
-                self._conn.execute(
-                    "INSERT INTO ledger_events "
-                    "(event_id, tenant_id, event_type, event_json, event_hash, "
-                    "previous_event_hash, idempotency_key, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        event["event_id"],
-                        tenant,
-                        "grant_used",
-                        json.dumps(event, sort_keys=True),
-                        event["event_hash"],
-                        event["previous_event_hash"],
-                        idempotency_key,
-                        now,
-                    ),
-                )
+                try:
+                    self._conn.execute(
+                        "INSERT INTO ledger_events "
+                        "(event_id, tenant_id, event_type, event_json, event_hash, "
+                        "previous_event_hash, idempotency_key, grant_id, action_hash, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            event["event_id"],
+                            tenant,
+                            "grant_used",
+                            json.dumps(event, sort_keys=True),
+                            event["event_hash"],
+                            event["previous_event_hash"],
+                            idempotency_key,
+                            grant_id,
+                            action_hash,
+                            now,
+                        ),
+                    )
+                except sqlite3.IntegrityError:
+                    # Concurrent retry raced into the unique consume index.
+                    # SQLite aborts the failed statement — roll back, then re-read.
+                    self._conn.execute("ROLLBACK")
+                    if not idempotency_key:
+                        raise
+                    raced = self._conn.execute(
+                        "SELECT event_json, action_hash FROM ledger_events "
+                        "WHERE tenant_id = ? AND grant_id = ? AND idempotency_key = ? "
+                        "AND event_type = 'grant_used'",
+                        (tenant, grant_id, idempotency_key),
+                    ).fetchone()
+                    if raced is None:
+                        raise
+                    raced_event = json.loads(raced["event_json"])
+                    if raced["action_hash"] and not raced_event.get("action_hash"):
+                        raced_event["action_hash"] = raced["action_hash"]
+                    classified = resolve_consume_idempotency(
+                        existing_event=raced_event,
+                        action_hash=action_hash,
+                    )
+                    assert classified is not None
+                    classified["uses"] = self._grant_use_count_unlocked(tenant, grant_id)
+                    return classified
                 if use_outbox:
                     self._conn.execute(
                         "INSERT INTO outbox (event_id, tenant_id, payload_json, created_at) "
@@ -793,32 +921,34 @@ class SqliteScopeLedger:
             e.get("event_type") == "grant_superseded" for e in self.events_for_grant(grant_id)
         )
 
-    def grant_status(self, grant_id: str) -> dict[str, Any]:
-        events = self.events_for_grant(grant_id)
-        used = self.grant_used(grant_id)
-        revoked = self.grant_revoked(grant_id)
-        superseded = self.grant_superseded(grant_id)
-        expired = any(e.get("event_type") == "grant_expired" for e in events)
-        status = "active"
-        reason = None
-        if revoked:
-            status = "revoked"
-            reason = "Grant revoked per ledger"
-        elif superseded:
-            status = "superseded"
-            reason = "Grant superseded per ledger"
-        elif expired:
-            status = "expired"
-            reason = "Grant expired per ledger"
-        elif used:
-            status = "used"
-        return {
-            "grant_id": grant_id,
-            "status": status,
-            "reason": reason,
-            "event_count": len(events),
-            "used": used,
-            "revoked": revoked,
-            "superseded": superseded,
-            "expired": expired,
-        }
+    def grant_status(
+        self,
+        grant_id: str,
+        *,
+        maximum_uses: int | None = None,
+    ) -> dict[str, Any]:
+        if maximum_uses is None:
+            loaded = self.load_auth_artifact(grant_id, artifact_type="grant")
+            if isinstance(loaded, dict):
+                maximum_uses = maximum_uses_from_grant(loaded)
+        # Prefer seq from SQL for last_use_sequence accuracy.
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT seq, event_json FROM ledger_events WHERE tenant_id = ? "
+                "ORDER BY seq",
+                (self.tenant_id,),
+            ).fetchall()
+        events: list[dict[str, Any]] = []
+        sequences: list[int | None] = []
+        for row in rows:
+            event = json.loads(row["event_json"])
+            if event.get("grant_id") != grant_id:
+                continue
+            events.append(event)
+            sequences.append(int(row["seq"]))
+        return build_grant_status(
+            grant_id,
+            events,
+            maximum_uses=maximum_uses,
+            sequences=sequences,
+        )

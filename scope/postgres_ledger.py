@@ -12,7 +12,11 @@ from scope.errors import LedgerError
 from scope.hash import attach_hash, verify_hash
 from scope.ids import new_event_id
 from scope.ledger_sinks import DeliveringSink, LedgerDeliveryError, is_high_risk_ledger_event
-
+from scope.ledger_status import (
+    build_grant_status,
+    maximum_uses_from_grant,
+    resolve_consume_idempotency,
+)
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
@@ -28,11 +32,10 @@ CREATE TABLE IF NOT EXISTS ledger_events (
     event_hash TEXT NOT NULL UNIQUE,
     previous_event_hash TEXT NOT NULL,
     idempotency_key TEXT,
+    grant_id TEXT,
+    action_hash TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_pg_ledger_idempotency
-    ON ledger_events(tenant_id, idempotency_key)
-    WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_pg_ledger_tenant_seq ON ledger_events(tenant_id, seq);
 
 CREATE TABLE IF NOT EXISTS outbox (
@@ -157,16 +160,45 @@ class PostgresScopeLedger:
                 ) from exc
 
     def _init_schema(self) -> None:
+        # Migration notes (SCOPE 2.2): drop legacy tenant-only idempotency unique index;
+        # add grant_id + action_hash; create consume-domain unique index. See docs/migration_2.2.md.
         with self._conn.cursor() as cur:
             cur.execute(SCHEMA_SQL)
-            # Idempotent column adds for databases created before outbox parity.
+            # Idempotent column adds for databases created before outbox / 2.2 parity.
             for stmt in (
                 "ALTER TABLE outbox ADD COLUMN IF NOT EXISTS dead_lettered_at TIMESTAMPTZ",
                 "ALTER TABLE outbox ADD COLUMN IF NOT EXISTS last_error TEXT",
                 "ALTER TABLE outbox ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ",
                 "ALTER TABLE outbox ADD COLUMN IF NOT EXISTS ack_json JSONB",
+                "ALTER TABLE ledger_events ADD COLUMN IF NOT EXISTS grant_id TEXT",
+                "ALTER TABLE ledger_events ADD COLUMN IF NOT EXISTS action_hash TEXT",
             ):
                 cur.execute(stmt)
+            cur.execute("DROP INDEX IF EXISTS idx_pg_ledger_idempotency")
+            cur.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_pg_ledger_consume_idempotency
+                    ON ledger_events(tenant_id, grant_id, idempotency_key)
+                    WHERE idempotency_key IS NOT NULL AND event_type = 'grant_used'
+                      AND grant_id IS NOT NULL
+                """
+            )
+            # Backfill grant_id / action_hash from JSONB for pre-2.2 rows.
+            cur.execute(
+                """
+                UPDATE ledger_events
+                SET grant_id = COALESCE(
+                        grant_id,
+                        event_json->>'grant_id'
+                    ),
+                    action_hash = COALESCE(
+                        action_hash,
+                        event_json->>'action_hash',
+                        event_json->'metadata'->>'action_hash'
+                    )
+                WHERE grant_id IS NULL OR action_hash IS NULL
+                """
+            )
         self._conn.commit()
 
     def close(self) -> None:
@@ -224,6 +256,7 @@ class PostgresScopeLedger:
         metadata: dict[str, Any] | None = None,
         tenant_id: str | None = None,
         idempotency_key: str | None = None,
+        action_hash: str | None = None,
         enqueue_outbox: bool = True,
     ) -> dict[str, Any]:
         tenant = self._bound_tenant(tenant_id)
@@ -232,11 +265,19 @@ class PostgresScopeLedger:
                 self._set_tenant_guc(tenant)
                 with self._conn.cursor() as cur:
                     if idempotency_key:
-                        cur.execute(
-                            "SELECT event_json FROM ledger_events "
-                            "WHERE tenant_id = %s AND idempotency_key = %s",
-                            (tenant, idempotency_key),
-                        )
+                        if event_type == "grant_used" and grant_id:
+                            cur.execute(
+                                "SELECT event_json FROM ledger_events "
+                                "WHERE tenant_id = %s AND grant_id = %s AND idempotency_key = %s "
+                                "AND event_type = 'grant_used'",
+                                (tenant, grant_id, idempotency_key),
+                            )
+                        else:
+                            cur.execute(
+                                "SELECT event_json FROM ledger_events "
+                                "WHERE tenant_id = %s AND idempotency_key = %s",
+                                (tenant, idempotency_key),
+                            )
                         existing = cur.fetchone()
                         if existing:
                             self._conn.commit()
@@ -261,8 +302,12 @@ class PostgresScopeLedger:
                         event["decision_id"] = decision_id
                     if grant_id:
                         event["grant_id"] = grant_id
-                    if metadata:
-                        event["metadata"] = metadata
+                    meta = dict(metadata or {})
+                    if action_hash:
+                        event["action_hash"] = action_hash
+                        meta.setdefault("action_hash", action_hash)
+                    if meta:
+                        event["metadata"] = meta
 
                     # Local-commit-first: persist event (+ outbox) then async deliver.
                     use_outbox = bool(
@@ -291,8 +336,8 @@ class PostgresScopeLedger:
                     cur.execute(
                         "INSERT INTO ledger_events "
                         "(event_id, tenant_id, event_type, event_json, event_hash, "
-                        "previous_event_hash, idempotency_key, created_at) "
-                        "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s)",
+                        "previous_event_hash, idempotency_key, grant_id, action_hash, created_at) "
+                        "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s)",
                         (
                             event["event_id"],
                             tenant,
@@ -301,6 +346,8 @@ class PostgresScopeLedger:
                             event["event_hash"],
                             event["previous_event_hash"],
                             idempotency_key,
+                            grant_id,
+                            action_hash or event.get("action_hash"),
                             event["timestamp"],
                         ),
                     )
@@ -405,8 +452,8 @@ class PostgresScopeLedger:
                     cur.execute(
                         "INSERT INTO ledger_events "
                         "(event_id, tenant_id, event_type, event_json, event_hash, "
-                        "previous_event_hash, idempotency_key, created_at) "
-                        "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s)",
+                        "previous_event_hash, idempotency_key, grant_id, action_hash, created_at) "
+                        "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s)",
                         (
                             event["event_id"],
                             tenant,
@@ -415,6 +462,8 @@ class PostgresScopeLedger:
                             event["event_hash"],
                             event["previous_event_hash"],
                             f"auth:{grant.get('grant_id')}",
+                            grant.get("grant_id"),
+                            None,
                             now,
                         ),
                     )
@@ -668,9 +717,14 @@ class PostgresScopeLedger:
         tenant_id: str | None = None,
         actor_id: str | None = None,
         idempotency_key: str | None = None,
+        action_hash: str | None = None,
         enqueue_outbox: bool = True,
     ) -> dict[str, Any]:
-        """Atomically consume one grant use with SELECT ... FOR UPDATE serialization."""
+        """Atomically consume one grant use with SELECT ... FOR UPDATE serialization.
+
+        Idempotency domain ``(tenant_id, grant_id, idempotency_key)`` with ``action_hash``
+        conflict detection (SCOPE 2.2).
+        """
         tenant = self._bound_tenant(tenant_id)
         with self._lock:
             try:
@@ -682,9 +736,11 @@ class PostgresScopeLedger:
                     )
                     if idempotency_key:
                         cur.execute(
-                            "SELECT event_json FROM ledger_events "
-                            "WHERE tenant_id = %s AND idempotency_key = %s",
-                            (tenant, idempotency_key),
+                            "SELECT event_json, action_hash FROM ledger_events "
+                            "WHERE tenant_id = %s AND grant_id = %s AND idempotency_key = %s "
+                            "AND event_type = 'grant_used' "
+                            "FOR UPDATE",
+                            (tenant, grant_id, idempotency_key),
                         )
                         existing = cur.fetchone()
                         if existing:
@@ -692,14 +748,17 @@ class PostgresScopeLedger:
                             event = (
                                 payload if isinstance(payload, dict) else json.loads(payload)
                             )
+                            if existing[1] and not event.get("action_hash"):
+                                event["action_hash"] = existing[1]
+                            classified = resolve_consume_idempotency(
+                                existing_event=event,
+                                action_hash=action_hash,
+                            )
+                            assert classified is not None
                             uses = self._grant_use_count_unlocked(cur, tenant, grant_id)
                             self._conn.commit()
-                            return {
-                                "consumed": True,
-                                "uses": uses,
-                                "event": event,
-                                "idempotent_replay": True,
-                            }
+                            classified["uses"] = uses
+                            return classified
 
                     cur.execute(
                         "SELECT event_json FROM ledger_events WHERE tenant_id = %s",
@@ -743,6 +802,9 @@ class PostgresScopeLedger:
                         and self._delivering
                         and self._delivering.remote_sinks
                     )
+                    meta = dict(metadata or {})
+                    if action_hash:
+                        meta.setdefault("action_hash", action_hash)
                     event = {
                         "event_id": new_event_id(),
                         "timestamp": now,
@@ -754,14 +816,16 @@ class PostgresScopeLedger:
                     }
                     if actor_id:
                         event["actor_id"] = actor_id
-                    if metadata:
-                        event["metadata"] = metadata
+                    if action_hash:
+                        event["action_hash"] = action_hash
+                    if meta:
+                        event["metadata"] = meta
                     event = attach_hash(event, "event_hash")
                     cur.execute(
                         "INSERT INTO ledger_events "
                         "(event_id, tenant_id, event_type, event_json, event_hash, "
-                        "previous_event_hash, idempotency_key, created_at) "
-                        "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s)",
+                        "previous_event_hash, idempotency_key, grant_id, action_hash, created_at) "
+                        "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s)",
                         (
                             event["event_id"],
                             tenant,
@@ -770,6 +834,8 @@ class PostgresScopeLedger:
                             event["event_hash"],
                             event["previous_event_hash"],
                             idempotency_key,
+                            grant_id,
+                            action_hash,
                             now,
                         ),
                     )
@@ -809,35 +875,39 @@ class PostgresScopeLedger:
             e.get("event_type") == "grant_superseded" for e in self.events_for_grant(grant_id)
         )
 
-    def grant_status(self, grant_id: str) -> dict[str, Any]:
-        events = self.events_for_grant(grant_id)
-        used = self.grant_used(grant_id)
-        revoked = self.grant_revoked(grant_id)
-        superseded = self.grant_superseded(grant_id)
-        expired = any(e.get("event_type") == "grant_expired" for e in events)
-        status = "active"
-        reason = None
-        if revoked:
-            status = "revoked"
-            reason = "Grant revoked per ledger"
-        elif superseded:
-            status = "superseded"
-            reason = "Grant superseded per ledger"
-        elif expired:
-            status = "expired"
-            reason = "Grant expired per ledger"
-        elif used:
-            status = "used"
-        return {
-            "grant_id": grant_id,
-            "status": status,
-            "reason": reason,
-            "event_count": len(events),
-            "used": used,
-            "revoked": revoked,
-            "superseded": superseded,
-            "expired": expired,
-        }
+    def grant_status(
+        self,
+        grant_id: str,
+        *,
+        maximum_uses: int | None = None,
+    ) -> dict[str, Any]:
+        if maximum_uses is None:
+            loaded = self.load_auth_artifact(grant_id, artifact_type="grant")
+            if isinstance(loaded, dict):
+                maximum_uses = maximum_uses_from_grant(loaded)
+        with self._lock:
+            self._set_tenant_guc(self.tenant_id)
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT seq, event_json FROM ledger_events WHERE tenant_id = %s "
+                    "ORDER BY seq",
+                    (self.tenant_id,),
+                )
+                rows = cur.fetchall()
+        events: list[dict[str, Any]] = []
+        sequences: list[int | None] = []
+        for seq, payload in rows:
+            event = payload if isinstance(payload, dict) else json.loads(payload)
+            if event.get("grant_id") != grant_id:
+                continue
+            events.append(event)
+            sequences.append(int(seq))
+        return build_grant_status(
+            grant_id,
+            events,
+            maximum_uses=maximum_uses,
+            sequences=sequences,
+        )
 
 
 def is_postgres_dsn(value: str | None) -> bool:

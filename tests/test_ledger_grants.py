@@ -37,13 +37,21 @@ def test_single_use_twice_blocked(tmp_path):
         "requested_action": "draft_validation_run",
         "requested_tool": "protocol_editor.draft_change",
         "requested_scope": "single_validation_run_draft",
+        "review_trigger_id": "AKTA-REVTRIG-SU",
+        "review_trigger_hash": "sha256:" + ("b2" * 32),
+        "akta_record_hash": "sha256:" + ("a1" * 32),
         "scientific_context": {
             "protocol_version": "protocol_v1",
+            "project_id": "demo_project",
             "evidence_state": "E1_hypothesis",
         },
     }
     packet = engine.create_packet(
-        {"record_id": "SU", "scientific_action_type": "A5_protocol_modification"},
+        {
+            "record_id": "SU",
+            "scientific_action_type": "A5_protocol_modification",
+            "akta_record_hash": "sha256:" + ("a1" * 32),
+        },
         trigger,
     )
     decision = engine.submit_decision(

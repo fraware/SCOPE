@@ -17,6 +17,7 @@ from scope.ledger_sinks import (
     build_delivering_sink,
     is_high_risk_ledger_event,
 )
+from scope.ledger_status import build_grant_status, resolve_consume_idempotency
 
 
 def _utc_now() -> str:
@@ -87,13 +88,19 @@ class ScopeLedger:
         grant_id: str | None = None,
         metadata: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
+        action_hash: str | None = None,
         **_kwargs: Any,
     ) -> dict[str, Any]:
         with self._lock:
             if idempotency_key:
                 for event in self._events:
-                    if event.get("idempotency_key") == idempotency_key:
-                        return event
+                    if event.get("idempotency_key") != idempotency_key:
+                        continue
+                    # Consume domain is grant-scoped; other events stay tenant-key keyed.
+                    if event_type == "grant_used" or event.get("event_type") == "grant_used":
+                        if event.get("grant_id") != grant_id:
+                            continue
+                    return event
             return self._append_unlocked(
                 event_type,
                 actor_id=actor_id,
@@ -103,6 +110,7 @@ class ScopeLedger:
                 grant_id=grant_id,
                 metadata=metadata,
                 idempotency_key=idempotency_key,
+                action_hash=action_hash,
             )
 
     def _append_unlocked(
@@ -116,6 +124,7 @@ class ScopeLedger:
         grant_id: str | None = None,
         metadata: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
+        action_hash: str | None = None,
     ) -> dict[str, Any]:
         event: dict[str, Any] = {
             "event_id": _new_event_id(),
@@ -134,8 +143,12 @@ class ScopeLedger:
             event["decision_id"] = decision_id
         if grant_id:
             event["grant_id"] = grant_id
-        if metadata:
-            event["metadata"] = metadata
+        meta = dict(metadata or {})
+        if action_hash:
+            event["action_hash"] = action_hash
+            meta.setdefault("action_hash", action_hash)
+        if meta:
+            event["metadata"] = meta
         if idempotency_key:
             event["idempotency_key"] = idempotency_key
         high_risk = is_high_risk_ledger_event(event_type, metadata)
@@ -177,19 +190,28 @@ class ScopeLedger:
         metadata: dict[str, Any] | None = None,
         actor_id: str | None = None,
         idempotency_key: str | None = None,
+        action_hash: str | None = None,
         **_kwargs: Any,
     ) -> dict[str, Any]:
         """Atomically consume one use under an in-process lock (JSONL reference)."""
         with self._lock:
             if idempotency_key:
+                existing = None
                 for event in self._events:
-                    if event.get("idempotency_key") == idempotency_key:
-                        return {
-                            "consumed": True,
-                            "uses": self.grant_use_count(grant_id),
-                            "event": event,
-                            "idempotent_replay": True,
-                        }
+                    if (
+                        event.get("event_type") == "grant_used"
+                        and event.get("grant_id") == grant_id
+                        and event.get("idempotency_key") == idempotency_key
+                    ):
+                        existing = event
+                        break
+                classified = resolve_consume_idempotency(
+                    existing_event=existing,
+                    action_hash=action_hash,
+                )
+                if classified is not None:
+                    classified["uses"] = self.grant_use_count(grant_id)
+                    return classified
             if self.grant_revoked(grant_id):
                 return {
                     "consumed": False,
@@ -218,6 +240,7 @@ class ScopeLedger:
                 metadata=metadata,
                 actor_id=actor_id,
                 idempotency_key=idempotency_key,
+                action_hash=action_hash,
             )
             return {
                 "consumed": True,
@@ -241,42 +264,14 @@ class ScopeLedger:
             e.get("event_type") == "grant_superseded" for e in self.events_for_grant(grant_id)
         )
 
-    def grant_status(self, grant_id: str) -> dict[str, Any]:
+    def grant_status(
+        self,
+        grant_id: str,
+        *,
+        maximum_uses: int | None = None,
+    ) -> dict[str, Any]:
         events = self.events_for_grant(grant_id)
-        used = self.grant_used(grant_id)
-        revoked = self.grant_revoked(grant_id)
-        superseded = self.grant_superseded(grant_id)
-        expired = any(e.get("event_type") == "grant_expired" for e in events)
-        status = "active"
-        reason = None
-        if revoked:
-            status = "revoked"
-            rev = next(
-                e
-                for e in events
-                if e.get("event_type") in ("grant_revoked", "reviewer_withdrawal")
-            )
-            reason = (rev.get("metadata") or {}).get("reason", "Grant revoked")
-        elif superseded:
-            status = "superseded"
-            reason = "Grant superseded per ledger"
-        elif expired:
-            status = "expired"
-            exp = next(e for e in events if e.get("event_type") == "grant_expired")
-            reason = (exp.get("metadata") or {}).get("reason", "Grant expired")
-        elif used:
-            status = "consumed"
-            reason = "Single-use grant already consumed per ledger"
-        return {
-            "grant_id": grant_id,
-            "status": status,
-            "used": used,
-            "revoked": revoked,
-            "superseded": superseded,
-            "expired": expired,
-            "reason": reason,
-            "event_count": len(events),
-        }
+        return build_grant_status(grant_id, events, maximum_uses=maximum_uses)
 
     def save(self, path: str | Path) -> None:
         path = Path(path)
