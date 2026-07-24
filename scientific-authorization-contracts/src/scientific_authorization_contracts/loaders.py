@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 ENVELOPE_VERSION = "scientific-authorization-envelope-v2"
-PACKAGE_VERSION = "2.1.0"
+PACKAGE_VERSION = "2.2.0"
 PACKAGE_ROOT = Path(__file__).resolve().parent
 SCHEMAS_DIR = PACKAGE_ROOT / "schemas"
 VOCAB_DIR = PACKAGE_ROOT / "vocabularies"
@@ -38,7 +38,37 @@ def capability_families() -> frozenset[str]:
 @lru_cache(maxsize=1)
 def family_operations() -> dict[str, list[str]]:
     data = _load_json(VOCAB_DIR / "operations.json")
-    return {family: list(spec["order"]) for family, spec in data["families"].items()}
+    result: dict[str, list[str]] = {}
+    for family, spec in data["families"].items():
+        if "operations" in spec:
+            result[family] = list(spec["operations"])
+        elif "order" in spec:
+            # Legacy total-order arrays (pre-2.2) — treat as declaration order only.
+            result[family] = list(spec["order"])
+        else:
+            result[family] = sorted(spec.get("covers", {}).keys())
+    return result
+
+
+@lru_cache(maxsize=1)
+def family_covers() -> dict[str, dict[str, list[str]]]:
+    """Per-family covers adjacency: op -> list of directly covered (less privileged) ops."""
+    data = _load_json(VOCAB_DIR / "operations.json")
+    result: dict[str, dict[str, list[str]]] = {}
+    for family, spec in data["families"].items():
+        if "covers" in spec:
+            result[family] = {
+                str(op): [str(c) for c in children]
+                for op, children in spec["covers"].items()
+            }
+            continue
+        # Migrate legacy total-order arrays to a linear covers chain.
+        order = list(spec.get("order") or [])
+        covers: dict[str, list[str]] = {}
+        for idx, op in enumerate(order):
+            covers[str(op)] = [str(order[idx - 1])] if idx > 0 else []
+        result[family] = covers
+    return result
 
 
 @lru_cache(maxsize=1)
@@ -187,3 +217,41 @@ def load_conformance_cases(kind: str) -> list[dict[str, Any]]:
 
 def contracts_root() -> Path:
     return PACKAGE_ROOT
+
+
+@lru_cache(maxsize=1)
+def contracts_schema_registry():
+    """
+    Registry-based JSON Schema resolution over installed contract schemas.
+
+    Resolves ``$ref`` values by schema filename and by ``$id`` URI so
+    institutional grant composition (envelope / manifest / status) validates
+    against the wheel-installed schemas without rewriting refs to plain objects.
+    """
+    from referencing import Registry, Resource
+
+    registry: Registry = Registry()
+    if not SCHEMAS_DIR.is_dir():
+        return registry
+    for path in sorted(SCHEMAS_DIR.glob("*.json")):
+        contents = _load_json(path)
+        resource = Resource.from_contents(contents)
+        registry = registry.with_resource(path.name, resource)
+        schema_id = contents.get("$id")
+        if schema_id:
+            registry = registry.with_resource(str(schema_id), resource)
+    return registry
+
+
+def validate_against_schema(
+    instance: dict[str, Any],
+    schema_name: str,
+) -> None:
+    """Validate ``instance`` against an installed contracts schema (fail closed)."""
+    import jsonschema
+
+    schema = load_schema(schema_name)
+    validator = jsonschema.Draft202012Validator(
+        schema, registry=contracts_schema_registry()
+    )
+    validator.validate(instance)

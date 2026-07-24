@@ -40,7 +40,10 @@ from scientific_authorization_contracts.loaders import (
     load_schema,
     responsibility_rank,
 )
-from scientific_authorization_contracts.operations import narrower_operation, operation_rank
+from scientific_authorization_contracts.operations import (
+    narrower_operation,
+    operation_is_narrower_or_equal,
+)
 from scientific_authorization_contracts.targets import (
     normalize_target,
     target_intersection,
@@ -206,8 +209,8 @@ def envelope_is_narrower(
     )
     if inner_env.family != outer_env.family:
         return False
-    if operation_rank(inner_env.family, inner_env.operation) > operation_rank(
-        outer_env.family, outer_env.operation
+    if not operation_is_narrower_or_equal(
+        inner_env.family, inner_env.operation, outer_env.operation
     ):
         return False
     if not target_is_narrower_or_equal(inner_env.target, outer_env.target):

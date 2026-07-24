@@ -10,7 +10,7 @@ from scientific_authorization_contracts.envelope import AuthorizationEnvelope
 from scientific_authorization_contracts.environments import normalize_environment
 from scientific_authorization_contracts.errors import EnvelopeValidationError
 from scientific_authorization_contracts.loaders import responsibility_rank
-from scientific_authorization_contracts.operations import operation_rank
+from scientific_authorization_contracts.operations import operation_covers
 from scientific_authorization_contracts.targets import (
     normalize_target,
     target_is_narrower_or_equal,
@@ -47,9 +47,7 @@ def request_contained_by_envelope(
     operation = request.get("operation")
     if operation:
         try:
-            if operation_rank(env.family, str(operation)) > operation_rank(
-                env.family, env.operation
-            ):
+            if not operation_covers(env.family, env.operation, str(operation)):
                 return False, "operation_not_covered"
         except EnvelopeValidationError:
             return False, "operation_not_covered"
