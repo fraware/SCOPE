@@ -8,13 +8,37 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from scientific_authorization_contracts.errors import EnvelopeValidationError
+from scientific_authorization_contracts.grant import (
+    CanonicalGrantBytes,
+    mark_untrusted_grant_dict,
+    require_valid_source_block,
+)
+
 from scope.config import is_production_mode
 from scope.errors import GrantValidationError
 from scope.grant_profiles import validate_grant_against_profile
-from scope.hash import attach_hash, verify_hash
+from scope.hash import attach_hash, canonical_json, verify_hash
 from scope.signing import Signer, verify_artifact_signature
 
 SIGNATURE_ALGORITHM = "Ed25519"
+
+# Re-export contracts type marker for persistence/transport.
+__all__ = [
+    "CanonicalGrantBytes",
+    "FinalizedGrant",
+    "FrozenGrantDict",
+    "GrantDraft",
+    "assemble_all_fields",
+    "deprecate_post_issue_sign_grant",
+    "finalize_and_sign_grant",
+    "freeze_grant",
+    "parse_grant_dict",
+    "thaw_grant",
+    "to_canonical_grant_bytes",
+    "validate_semantics",
+    "verify_final_signature",
+]
 
 
 class FrozenGrantDict(dict):
@@ -69,6 +93,17 @@ class FrozenGrantDict(dict):
 
 FinalizedGrant = FrozenGrantDict
 
+REQUIRED_SOURCE_KEYS = (
+    "packet_id",
+    "packet_hash",
+    "decision_id",
+    "decision_hash",
+    "akta_record_id",
+    "akta_record_hash",
+    "review_trigger_id",
+    "review_trigger_hash",
+)
+
 
 @dataclass
 class GrantDraft:
@@ -85,8 +120,9 @@ def _deep_freeze(value: Any) -> Any:
         frozen = FrozenGrantDict({k: _deep_freeze(v) for k, v in value.items()})
         return frozen.freeze()
     if isinstance(value, list):
-        # Keep list containers (JSON Schema array compatibility); freeze nested maps.
-        return [_deep_freeze(v) for v in value]
+        return tuple(_deep_freeze(v) for v in value)
+    if isinstance(value, tuple):
+        return tuple(_deep_freeze(v) for v in value)
     return value
 
 
@@ -95,12 +131,38 @@ def freeze_grant(grant: Mapping[str, Any]) -> FinalizedGrant:
     return _deep_freeze(dict(grant))
 
 
+def to_canonical_grant_bytes(grant: Mapping[str, Any]) -> CanonicalGrantBytes:
+    """
+    Serialize a grant to ``CanonicalGrantBytes``.
+
+    Uses the same canonical JSON encoding as grant hashing/signing
+    (``scope.hash.canonical_json`` / contracts hashing). These bytes are the
+    signed persistence and transport artifact. Runtime markers such as
+    ``_untrusted_parse`` are omitted.
+    """
+    body = thaw_grant(grant)
+    body.pop("_untrusted_parse", None)
+    return CanonicalGrantBytes(canonical_json(body).encode("utf-8"))
+
+
+def parse_grant_dict(data: Mapping[str, Any]) -> dict[str, Any]:
+    """
+    Parse an external grant mapping into a mutable dict.
+
+    The result is marked untrusted via ``mark_untrusted_grant_dict``. Callers
+    MUST re-verify the issuer signature over ``CanonicalGrantBytes`` before
+    treating the grant as authoritative. In-memory thaw of a freshly finalized
+    grant for ledger persistence should use ``thaw_grant`` instead.
+    """
+    return mark_untrusted_grant_dict(thaw_grant(data))
+
+
 def assemble_all_fields(draft: GrantDraft) -> dict[str, Any]:
     """
     Deep-copy the draft and assert required assembled fields are present.
 
     Assembly itself happens in GrantEngine / ScopeEngine; the finalizer owns
-    the last structural check before hash/sign.
+    the last structural check before hash/sign, including source-chain hashes.
     """
     complete = draft.to_dict()
     required_top = (
@@ -125,12 +187,18 @@ def assemble_all_fields(draft: GrantDraft) -> dict[str, Any]:
             "Grant draft requires authorization.authorization_envelope"
         )
     source = complete.get("source") or {}
-    for key in ("packet_id", "decision_id", "akta_record_id"):
+    for key in REQUIRED_SOURCE_KEYS:
         if not source.get(key):
             raise GrantValidationError(f"Grant draft source missing {key}")
+    try:
+        require_valid_source_block(source)
+    except EnvelopeValidationError as exc:
+        raise GrantValidationError(str(exc)) from exc
     if source.get("session_id") and not complete.get("session_resolution_artifact"):
         # Multi-review drafts must carry the session resolution artifact.
-        if not source.get("resolution_hash"):
+        if not (
+            source.get("resolution_hash") or source.get("session_resolution_hash")
+        ):
             raise GrantValidationError(
                 "Session grant draft requires session_resolution_artifact "
                 "or resolution_hash"
@@ -236,7 +304,14 @@ def finalize_and_sign_grant(
 
 
 def thaw_grant(grant: Mapping[str, Any]) -> dict[str, Any]:
-    """Deep-copy a (possibly frozen) grant into a plain mutable dict."""
+    """
+    Deep-copy a (possibly frozen) grant into a plain mutable dict.
+
+    Nested tuples (frozen lists) become lists. This does **not** mark the result
+    untrusted; use ``parse_grant_dict`` for externally loaded artifacts that
+    require CanonicalGrantBytes signature re-verification.
+    """
+
     def _thaw(value: Any) -> Any:
         if isinstance(value, MappingProxyType) or isinstance(value, FrozenGrantDict):
             return {k: _thaw(v) for k, v in value.items()}
@@ -244,7 +319,9 @@ def thaw_grant(grant: Mapping[str, Any]) -> dict[str, Any]:
             return {k: _thaw(v) for k, v in value.items()}
         if isinstance(value, dict):
             return {k: _thaw(v) for k, v in value.items()}
-        if isinstance(value, (list, tuple)):
+        if isinstance(value, tuple):
+            return [_thaw(v) for v in value]
+        if isinstance(value, list):
             return [_thaw(v) for v in value]
         return value
 
