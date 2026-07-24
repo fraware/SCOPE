@@ -35,6 +35,8 @@ class RuntimeActionContext:
     policy_manifest_hash: str | None = None
     domain_overlay_hash: str | None = None
     safety_incident_state: str | None = None
+    # Bound evidence for mandatory controls (requires_*). Fail closed if absent.
+    control_evidence: dict[str, Any] = field(default_factory=dict)
     # Legacy alias retained for one-release compatibility with older callers.
     tool_registry_version: str | None = None
 
@@ -60,6 +62,7 @@ class RuntimeActionContext:
             tool_registry_hash = tool_registry_version
         if tool_registry_version is None and tool_registry_hash is not None:
             tool_registry_version = tool_registry_hash
+        control_evidence = dict(data.get("control_evidence") or {})
         return cls(
             requested_tool=str(data["requested_tool"]),
             family=data.get("family"),
@@ -76,6 +79,7 @@ class RuntimeActionContext:
             policy_manifest_hash=data.get("policy_manifest_hash"),
             domain_overlay_hash=data.get("domain_overlay_hash"),
             safety_incident_state=data.get("safety_incident_state"),
+            control_evidence=control_evidence,
             tool_registry_version=tool_registry_version,
         )
 
@@ -96,6 +100,7 @@ class RuntimeActionContext:
             "policy_manifest_hash": self.policy_manifest_hash,
             "domain_overlay_hash": self.domain_overlay_hash,
             "safety_incident_state": self.safety_incident_state,
+            "control_evidence": dict(self.control_evidence),
             "tool_registry_version": self.tool_registry_version
             or self.tool_registry_hash,
         }
@@ -276,7 +281,10 @@ def enforce_envelope_against_runtime(
         "single_use",
         "requires_recording",
         "requires_pf_core_trace",
+        "requires_human_observation",
+        "requires_release_manifest",
         "protocol_version",
+        "protocol_id",
         "evidence_state",
         "model_version",
         "tool_registry_version",
@@ -284,7 +292,13 @@ def enforce_envelope_against_runtime(
         *envelope.environment.keys(),
         *envelope.constraints.keys(),
     }
-    soft_env_keys = {"project_id", "domain_overlay", "tenant_id", "deployment_id"}
+    soft_env_keys = {
+        "project_id",
+        "domain_overlay",
+        "tenant_id",
+        "deployment_id",
+        "protocol_id",
+    }
     for key, expected in grant_constraints.items():
         if key in skip_keys:
             continue

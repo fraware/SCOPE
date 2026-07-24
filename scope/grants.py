@@ -100,6 +100,49 @@ class GrantEngine:
         from scope._version import __version__
         from scope.trust_manifest import build_authorization_manifest, provenance_from_manifest
 
+        # P0-10 partial (while touching grants): never fabricate project/protocol defaults.
+        protocol_version = (
+            extra.get("protocol_version")
+            or envelope.target.get("protocol_version")
+            or ctx.get("protocol_version")
+        )
+        project_id = (
+            extra.get("project_id")
+            or envelope.environment.get("project_id")
+            or ctx.get("project_id")
+        )
+        tenant_id = (
+            extra.get("tenant_id")
+            or envelope.environment.get("tenant_id")
+            or ctx.get("tenant_id")
+            or packet.get("tenant_id")
+        )
+        protocol_id = (
+            extra.get("protocol_id")
+            or envelope.target.get("protocol_id")
+            or ctx.get("protocol_id")
+            or protocol_version
+        )
+        issuance_context = {
+            "tenant_id": tenant_id,
+            "project_id": project_id,
+            "protocol_id": protocol_id,
+            "protocol_version": protocol_version,
+            "queue_id": extra.get("queue_id")
+            or envelope.target.get("queue_id")
+            or ctx.get("queue_id"),
+        }
+        # Fail closed on the former fabricated defaults.
+        missing_defaults = [
+            key
+            for key in ("project_id", "protocol_version")
+            if not issuance_context.get(key)
+        ]
+        if missing_defaults:
+            raise GrantValidationError(
+                "insufficient_review_context: missing " + ", ".join(missing_defaults)
+            )
+
         display_scope = approved_scope or f"{envelope.family}:{envelope.operation}"
         auth: dict[str, Any] = {
             "authorization_envelope": envelope.to_dict(),
@@ -134,24 +177,67 @@ class GrantEngine:
                 triggers.append(str(default_exp))
         triggers = sorted(set(triggers))
 
+        packet_source = packet.get("source") or {}
+        # Copy upstream AKTA hashes; never re-canonicalize foreign artifacts.
+        def _upstream_hash(*keys: str) -> str | None:
+            for key in keys:
+                for blob in (packet_source, packet, decision, ctx, extra):
+                    if isinstance(blob, dict) and blob.get(key):
+                        return str(blob[key])
+            return None
+
+        def _require_hash(label: str, value: str | None) -> str:
+            if not value or not str(value).startswith("sha256:"):
+                raise GrantValidationError(
+                    f"insufficient_review_context: missing or invalid {label}"
+                )
+            return str(value)
+
+        source_block: dict[str, Any] = {
+            "packet_id": packet["packet_id"],
+            "packet_hash": _require_hash(
+                "packet_hash",
+                _upstream_hash("packet_hash") or packet.get("packet_hash"),
+            ),
+            "decision_id": decision["decision_id"],
+            "decision_hash": _require_hash(
+                "decision_hash",
+                _upstream_hash("decision_hash") or decision.get("decision_hash"),
+            ),
+            "akta_record_id": packet_source.get("akta_record_id")
+            or packet["source"]["akta_record_id"],
+            "akta_record_hash": _require_hash(
+                "akta_record_hash",
+                _upstream_hash("akta_record_hash", "record_hash"),
+            ),
+            "review_trigger_id": packet_source.get("review_trigger_id")
+            or packet.get("review_trigger_id")
+            or _upstream_hash("review_trigger_id")
+            or packet_source.get("trigger_id"),
+            "review_trigger_hash": _require_hash(
+                "review_trigger_hash",
+                _upstream_hash("review_trigger_hash", "trigger_hash"),
+            ),
+            "decision_signature_refs": [
+                {
+                    "decision_id": decision["decision_id"],
+                    "decision_signature": decision.get("decision_signature"),
+                    "reviewer_public_key_ref": decision.get("reviewer_public_key_ref"),
+                    "signed_payload_hash": decision.get("signed_payload_hash"),
+                }
+            ],
+        }
+        if not source_block.get("review_trigger_id"):
+            raise GrantValidationError(
+                "insufficient_review_context: missing review_trigger_id"
+            )
+
         grant: dict[str, Any] = {
             "grant_id": new_grant_id(),
             "grant_version": __version__,
             "created_at": _utc_now(),
             **schema_provenance_fields(),
-            "source": {
-                "packet_id": packet["packet_id"],
-                "decision_id": decision["decision_id"],
-                "akta_record_id": packet["source"]["akta_record_id"],
-                "decision_signature_refs": [
-                    {
-                        "decision_id": decision["decision_id"],
-                        "decision_signature": decision.get("decision_signature"),
-                        "reviewer_public_key_ref": decision.get("reviewer_public_key_ref"),
-                        "signed_payload_hash": decision.get("signed_payload_hash"),
-                    }
-                ],
-            },
+            "source": source_block,
             "authorization": auth,
             "constraints": {
                 "single_use": (
@@ -159,15 +245,15 @@ class GrantEngine:
                     or display_scope
                     in ("single_validation_run_draft", "robot_queue_submission")
                 ),
-                "project_id": extra.get(
-                    "project_id",
-                    envelope.environment.get("project_id")
-                    or ctx.get("project_id", "default"),
+                **(
+                    {"project_id": issuance_context["project_id"]}
+                    if issuance_context.get("project_id")
+                    else {}
                 ),
-                "protocol_version": extra.get(
-                    "protocol_version",
-                    envelope.target.get("protocol_version")
-                    or ctx.get("protocol_version", "protocol_v1"),
+                **(
+                    {"protocol_version": issuance_context["protocol_version"]}
+                    if issuance_context.get("protocol_version")
+                    else {}
                 ),
                 "domain_overlay": envelope.environment.get("domain_overlay")
                 or ctx.get("domain_overlay"),

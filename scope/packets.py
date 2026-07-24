@@ -119,6 +119,23 @@ class PacketBuilder:
             source["akta_decision_id"] = decision_id
         if trigger_id:
             source["review_trigger_id"] = trigger_id
+        # Copy upstream AKTA hashes when present; never re-canonicalize foreign artifacts.
+        akta_record_hash = (
+            merged.get("akta_record_hash")
+            or (record.get("akta_record_hash") if record else None)
+            or (record.get("record_hash") if record else None)
+            or (trigger.get("akta_record_hash") if trigger else None)
+            or (trigger.get("record_hash") if trigger else None)
+        )
+        if akta_record_hash:
+            source["akta_record_hash"] = akta_record_hash
+        review_trigger_hash = (
+            merged.get("review_trigger_hash")
+            or (trigger.get("review_trigger_hash") if trigger else None)
+            or (trigger.get("trigger_hash") if trigger else None)
+        )
+        if review_trigger_hash:
+            source["review_trigger_hash"] = review_trigger_hash
 
         requested_scope, review_route, scope_inference_source = _resolve_requested_scope(
             merged, self.policy

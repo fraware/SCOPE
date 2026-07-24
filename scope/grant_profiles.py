@@ -111,20 +111,26 @@ def _institutional_pre_signature_schema(schema: dict[str, Any]) -> dict[str, Any
 
 def _contracts_registry():
     """Registry covering SCOPE local schemas and contracts package schemas."""
+    import json
     from pathlib import Path
 
-    from referencing import Registry, Resource
+    from referencing import Resource
+    from scientific_authorization_contracts import contracts_schema_registry
     from scientific_authorization_contracts.loaders import SCHEMAS_DIR
 
-    registry = _schema_registry()
-    for path in sorted(Path(SCHEMAS_DIR).glob("*.json")):
-        with path.open(encoding="utf-8") as fh:
-            import json
+    from scope.schema_util import schemas_dir
 
-            contents = json.load(fh)
-        resource = Resource.from_contents(contents)
-        registry = registry.with_resource(path.name, resource)
-        schema_id = contents.get("$id")
-        if schema_id:
-            registry = registry.with_resource(schema_id, resource)
+    # Start from installed contracts wheel schemas (preserves $ref composition).
+    registry = contracts_schema_registry()
+    for root in (Path(SCHEMAS_DIR), schemas_dir()):
+        if not root.is_dir():
+            continue
+        for path in sorted(root.glob("*.json")):
+            with path.open(encoding="utf-8") as fh:
+                contents = json.load(fh)
+            resource = Resource.from_contents(contents)
+            registry = registry.with_resource(path.name, resource)
+            schema_id = contents.get("$id")
+            if schema_id:
+                registry = registry.with_resource(str(schema_id), resource)
     return registry
