@@ -21,6 +21,17 @@
     "grant_signature",
     "signature_algorithm"
   ],
+  "$defs": {
+    "authorization_envelope": {
+      "$ref": "authorization_envelope.v2.schema.json"
+    },
+    "authorization_manifest": {
+      "$ref": "authorization_manifest.v1.schema.json"
+    },
+    "grant_status": {
+      "$ref": "scope_grant_status.v1.schema.json"
+    }
+  },
   "properties": {
     "grant_id": { "type": "string", "minLength": 1 },
     "grant_version": { "type": "string", "minLength": 1 },
@@ -71,15 +82,7 @@
       "required": ["authorization_envelope", "allowed_tools", "blocked_tools"],
       "properties": {
         "authorization_envelope": {
-          "type": "object",
-          "required": ["family", "operation", "allowed_tools"],
-          "properties": {
-            "family": { "type": "string", "minLength": 1 },
-            "operation": { "type": "string", "minLength": 1 },
-            "allowed_tools": { "type": "array", "items": { "type": "string" } },
-            "blocked_tools": { "type": "array", "items": { "type": "string" } }
-          },
-          "additionalProperties": true
+          "$ref": "#/$defs/authorization_envelope"
         },
         "approved_scope": {
           "type": "string",
