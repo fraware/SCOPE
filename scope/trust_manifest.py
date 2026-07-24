@@ -153,8 +153,65 @@ def build_authorization_manifest(policy_dir: str | Path) -> dict[str, Any]:
     }
 
     component_hashes = {name: _file_hash(value) for name, value in components.items()}
+    from scientific_authorization_contracts.manifest import (
+        MANIFEST_VERSION,
+        build_shared_contract_block,
+    )
+
+    shared = build_shared_contract_block()
+    # Shared signed object (directive vocabulary). Policy/registry hashes nest under
+    # policies/registries; no renames after signing.
+    policies = {
+        name: {"hash": component_hashes.get(name)}
+        for name in (
+            "reviewer_roles",
+            "role_to_action_matrix",
+            "capability_definitions",
+            "scope_to_tool_matrix",
+            "expiration_rules",
+            "decision_options",
+            "quality_policy",
+            "blocked_tool_parameters",
+            "domain_overlays",
+            "organization_rbac",
+            "identity_claim_mappings",
+            "minimum_ial_policy",
+            "minimum_sal_policy",
+            "delegation_policy",
+            "tenant_policy",
+            "signing_provider_policy",
+            "ledger_delivery_policy",
+        )
+        if component_hashes.get(name)
+    }
+    registries = {
+        name: {"hash": component_hashes.get(name)}
+        for name in (
+            "reviewer_key_registry",
+            "policy_signing_key_registry",
+        )
+        if component_hashes.get(name)
+    }
+    schemas = {
+        "authorization_envelope": shared.get("envelope_schema_hash"),
+        "scope_grant": shared.get("grant_schema_hash"),
+        "scope_grant_status": shared.get("grant_status_schema_hash"),
+    }
+    vocabularies = {
+        "capability_families": shared.get("capability_families_vocab_hash"),
+        "operations": shared.get("operations_vocab_hash"),
+        "constraint_types": shared.get("constraint_types_vocab_hash"),
+        "target_types": shared.get("target_types_vocab_hash"),
+        "expiration_events": shared.get("expiration_events_vocab_hash"),
+    }
     manifest = {
-        "manifest_version": "2.1",
+        "manifest_version": MANIFEST_VERSION,
+        "shared_contract": shared,
+        "schemas": schemas,
+        "vocabularies": vocabularies,
+        "policies": policies,
+        "registries": registries,
+        # SCOPE-local expanded view for provenance / startup diffs (not renamed after sign).
         "components": components,
         "component_hashes": component_hashes,
     }
