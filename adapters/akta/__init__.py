@@ -1,0 +1,1 @@
+"""AKTA import/export adapter."""

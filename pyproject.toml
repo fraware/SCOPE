@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scope-protocol"
-version = "2.1.0"
+version = "2.2.0"
 description = "Scoped Scientific Authorization Protocol for AI-shaped science"
 readme = "README.md"
 license = { text = "MIT" }
@@ -22,7 +22,7 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "scientific-authorization-contracts==2.1.0",
+    "scientific-authorization-contracts==2.2.0",
     "jsonschema>=4.21",
     "PyYAML>=6.0",
     "click>=8.1",
@@ -53,6 +53,10 @@ rest = [
     "fastapi>=0.110",
     "uvicorn>=0.27",
 ]
+# Adapters ship in the base wheel; this extra pulls REST runtime deps.
+integration = [
+    "scope-protocol[rest]",
+]
 postgres = [
     "psycopg[binary]>=3.1",
 ]
@@ -61,7 +65,22 @@ postgres = [
 scope = "scope.cli:main"
 
 [tool.setuptools]
-packages = ["scope"]
+packages = [
+    "scope",
+    "scope.schemas",
+    "adapters",
+    "adapters.pf_core",
+    "adapters.pcs",
+    "adapters.generic_rest",
+    "adapters.akta",
+    "adapters.vsa",
+    "adapters.workflow",
+]
+package-dir = { "scope.schemas" = "schemas" }
+
+[tool.setuptools.package-data]
+"scope.schemas" = ["*.json", "policy/*.json"]
+adapters = ["*/examples/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

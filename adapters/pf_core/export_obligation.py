@@ -22,12 +22,15 @@ SIGNATURE_FIELDS = (
 def export_pf_obligation(grant: dict[str, Any]) -> dict[str, Any]:
     auth = grant.get("authorization", {})
     constraints = grant.get("constraints", {})
+    allowed = auth.get("allowed_tools", [])
+    blocked = auth.get("blocked_tools", [])
     result: dict[str, Any] = {
         "obligation_version": PF_CORE_VERSION,
         "grant_id": grant["grant_id"],
         "grant_hash": grant.get("grant_hash"),
-        "permitted_tools": auth.get("allowed_tools", []),
-        "blocked_tools": auth.get("blocked_tools", []),
+        # Finalized grants freeze lists as tuples; export as JSON arrays.
+        "permitted_tools": list(allowed) if isinstance(allowed, (list, tuple)) else [],
+        "blocked_tools": list(blocked) if isinstance(blocked, (list, tuple)) else [],
         "approved_scope": auth.get("approved_scope"),
         "max_responsibility_level": auth.get("max_responsibility_level"),
         "constraints": {
