@@ -15,6 +15,17 @@
     "queue_id": { "type": "string" },
     "queue_version": { "type": "string" },
     "packet_id": { "type": "string" },
+    "review_mode": {
+      "type": "string",
+      "enum": [
+        "retrospective_simulated",
+        "prospective_blinded_shadow",
+        "read_only_operational",
+        "execution_adjacent_approval",
+        "bounded_execution_grant"
+      ],
+      "description": "Copied from packet at queue creation (ADR-0005)"
+    },
     "status": {
       "type": "string",
       "enum": [

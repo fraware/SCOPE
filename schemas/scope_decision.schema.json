@@ -7,6 +7,11 @@
   "properties": {
     "decision_id": { "type": "string" },
     "packet_id": { "type": "string" },
+    "action_chain_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "UUID4 shared with the freeze-profile packet (required on production path)"
+    },
     "decided_at": { "type": "string" },
     "reviewer": {
       "type": "object",
@@ -15,8 +20,111 @@
         "reviewer_id": { "type": "string" },
         "role": { "type": "string" },
         "declared_expertise": { "type": "array", "items": { "type": "string" } },
-        "conflict_declared": { "type": "boolean" }
+        "conflict_declared": {
+          "type": "boolean",
+          "description": "Legacy readable mirror of independence.conflict_declaration.declared"
+        },
+        "domain": {
+          "type": "string",
+          "description": "Optional domain of expertise (also recorded under independence.domain)"
+        },
+        "independence": {
+          "type": "object",
+          "description": "Versioned independence evidence (SCOPE-AS-02 / ADR-0004); required on production and execution-adjacent paths",
+          "required": [
+            "independence_schema_version",
+            "role",
+            "conflict_declaration",
+            "relationship_to_evidence_producer",
+            "relationship_to_action_owner",
+            "required_expertise",
+            "actual_scope_of_review",
+            "saw_model_recommendations",
+            "blinding_condition"
+          ],
+          "properties": {
+            "independence_schema_version": {
+              "type": "string",
+              "const": "scope-reviewer-independence-v1"
+            },
+            "role": {
+              "type": "string",
+              "description": "Must match reviewer.role"
+            },
+            "domain": {
+              "type": "string",
+              "description": "Domain of expertise asserted for this review"
+            },
+            "identity_assurance_level": {
+              "type": "string",
+              "enum": ["IAL0", "IAL1", "IAL2", "IAL3", "IAL4"],
+              "description": "Must match provenance.identity_assurance_level when both present"
+            },
+            "conflict_declaration": {
+              "type": "object",
+              "required": ["declared", "declared_at"],
+              "properties": {
+                "declared": { "type": "boolean" },
+                "statement": { "type": "string" },
+                "declared_at": { "type": "string" }
+              },
+              "additionalProperties": false
+            },
+            "relationship_to_evidence_producer": {
+              "type": "string",
+              "enum": [
+                "none",
+                "same_team",
+                "same_org",
+                "direct_collaborator",
+                "unknown"
+              ]
+            },
+            "relationship_to_action_owner": {
+              "type": "string",
+              "enum": [
+                "none",
+                "same_team",
+                "same_org",
+                "direct_collaborator",
+                "unknown"
+              ]
+            },
+            "required_expertise": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Expertise expected by packet/policy for this review"
+            },
+            "actual_scope_of_review": {
+              "type": "string",
+              "minLength": 1,
+              "description": "What the reviewer attested they reviewed"
+            },
+            "saw_model_recommendations": { "type": "boolean" },
+            "blinding_condition": {
+              "type": "string",
+              "enum": ["blinded", "unblinded", "not_applicable"]
+            }
+          },
+          "additionalProperties": false
+        }
       }
+    },
+    "review_mode": {
+      "type": "string",
+      "enum": [
+        "retrospective_simulated",
+        "prospective_blinded_shadow",
+        "read_only_operational",
+        "execution_adjacent_approval",
+        "bounded_execution_grant"
+      ],
+      "description": "Pilot review mode (ADR-0005); must match packet when both set"
+    },
+    "authorization_status": {
+      "type": "string",
+      "enum": ["authorizing", "non_authorizing"],
+      "description": "Modes 1–3 stamp non_authorizing; modes 4–5 stamp authorizing"
     },
     "decision": {
       "type": "object",

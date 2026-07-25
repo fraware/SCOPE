@@ -95,6 +95,14 @@ class DecisionEngine:
             ):
                 raise
 
+        from scope.reviewer_independence import attach_independence_to_reviewer
+
+        rev = attach_independence_to_reviewer(
+            rev,
+            packet=packet,
+            decided_at=_utc_now(),
+        )
+
         decision_body: dict[str, Any] = {
             "type": decision_type,
             "rationale": decision_input.get("rationale", ""),
@@ -132,6 +140,44 @@ class DecisionEngine:
             },
             **schema_provenance_fields(),
         }
+        chain_id = packet.get("action_chain_id")
+        if chain_id:
+            decision["action_chain_id"] = chain_id
+        decision["source"] = {
+            "packet_id": packet["packet_id"],
+            "packet_hash": packet.get("packet_hash"),
+            **(
+                {"action_chain_id": chain_id}
+                if chain_id
+                else {}
+            ),
+        }
+
+        if is_production_mode():
+            from scope.packet_finalizer import require_action_chain_id
+
+            require_action_chain_id(packet, context="production decision")
+            decision["action_chain_id"] = packet["action_chain_id"]
+            decision["source"]["action_chain_id"] = packet["action_chain_id"]
+
+        review_mode = packet.get("review_mode") or (
+            packet.get("review_request") or {}
+        ).get("review_mode")
+        if not review_mode:
+            from scope.review_mode import resolve_review_mode
+
+            review_mode = resolve_review_mode(packet=packet)
+        if review_mode:
+            decision["review_mode"] = review_mode
+
+        from scope.review_mode import (
+            enforce_mode2_blinding,
+            label_decision_authorization_status,
+        )
+
+        if review_mode:
+            enforce_mode2_blinding(decision, mode=str(review_mode))
+            label_decision_authorization_status(decision, mode=str(review_mode))
 
         if self.policy.is_approval_decision(decision_type):
             env = AuthorizationEnvelope.from_dict(

@@ -1,0 +1,42 @@
+{
+  "$comment": "Independence block missing conflict_declaration — schema invalid",
+  "decision_id": "SCOPE-DEC-AS02-BAD",
+  "packet_id": "SCOPE-PKT-AS02",
+  "decided_at": "2026-07-24T20:00:00Z",
+  "reviewer": {
+    "reviewer_id": "reviewer_po_001",
+    "role": "protocol_owner",
+    "independence": {
+      "independence_schema_version": "scope-reviewer-independence-v1",
+      "role": "protocol_owner",
+      "relationship_to_evidence_producer": "none",
+      "relationship_to_action_owner": "none",
+      "required_expertise": [],
+      "actual_scope_of_review": "Full packet",
+      "saw_model_recommendations": false,
+      "blinding_condition": "not_applicable"
+    }
+  },
+  "decision": {
+    "type": "approve_as_requested",
+    "rationale": "fixture"
+  },
+  "decision_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "provenance": {
+    "scope_policy_version": "scope-core-v1.0",
+    "scope_policy_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reviewer_key_registry_version": "test",
+    "reviewer_key_registry_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "scope_trust_root_hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "identity_assurance_level": "IAL3",
+    "identity_source": "local_signed_key",
+    "role_resolution_source": "org_rbac",
+    "authority_checks": {
+      "rbac_enforced": true,
+      "rbac_role_valid": true,
+      "scope_role_valid": true,
+      "scope_approval_valid": true,
+      "delegation_id": null
+    }
+  }
+}

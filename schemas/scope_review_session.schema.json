@@ -18,6 +18,22 @@
     "session_id": { "type": "string" },
     "session_version": { "type": "string" },
     "packet_id": { "type": "string" },
+    "action_chain_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "UUID4 shared with the freeze-profile packet"
+    },
+    "review_mode": {
+      "type": "string",
+      "enum": [
+        "retrospective_simulated",
+        "prospective_blinded_shadow",
+        "read_only_operational",
+        "execution_adjacent_approval",
+        "bounded_execution_grant"
+      ],
+      "description": "Copied from packet at session creation (ADR-0005)"
+    },
     "scientific_action_type": { "type": "string" },
     "quorum_policy": { "$ref": "scope_quorum_policy.schema.json" },
     "required_roles": { "type": "array", "items": { "type": "string" } },

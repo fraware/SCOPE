@@ -66,14 +66,21 @@ def validate_single_decision_allowed(
 
 
 def reviewer_info(reviewer: dict[str, Any], policy: PolicyStore) -> dict[str, Any]:
+    from scope.reviewer_independence import legacy_conflict_declared, sync_legacy_conflict_flag
+
     role = reviewer["role"]
     validate_role(role, policy)
     info = {
         "reviewer_id": reviewer.get("reviewer_id", "unknown"),
         "role": role,
         "declared_expertise": reviewer.get("declared_expertise", []),
-        "conflict_declared": bool(reviewer.get("conflict_declared", False)),
+        "conflict_declared": legacy_conflict_declared(reviewer),
     }
+    if reviewer.get("domain") is not None:
+        info["domain"] = reviewer["domain"]
+    if isinstance(reviewer.get("independence"), dict) and reviewer["independence"]:
+        info["independence"] = dict(reviewer["independence"])
+        sync_legacy_conflict_flag(info)
     if reviewer.get("reviewer_public_key_ref"):
         info["reviewer_public_key_ref"] = reviewer["reviewer_public_key_ref"]
     return info

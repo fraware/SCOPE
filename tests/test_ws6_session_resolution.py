@@ -11,7 +11,7 @@ import yaml
 from scope import ScopeEngine
 from scope.errors import DecisionValidationError, GrantValidationError
 from scope.hash import compute_hash
-from scope.scopes import envelope_for_scope
+from tests.grant_hardening_helpers import institutional_envelope_dict
 from scope.session_resolution import (
     build_session_resolution_artifact,
     cryptographically_verified_status,
@@ -19,6 +19,7 @@ from scope.session_resolution import (
     validate_session_resolution,
 )
 from scope.signing import Ed25519Signer
+from tests.independence_helpers import independence_reviewer
 
 ROOT = Path(__file__).resolve().parent.parent
 POLICY = ROOT / "policy"
@@ -29,7 +30,9 @@ def _approval(engine: ScopeEngine, scope: str = "protocol_draft") -> dict:
     return {
         "type": "approve_narrower_scope",
         "approved_scope": scope,
-        "approved_authorization_envelope": envelope_for_scope(scope, engine.policy).to_dict(),
+        "approved_authorization_envelope": institutional_envelope_dict(
+            engine.policy, scope
+        ),
         "rationale": "ok",
     }
 
@@ -100,7 +103,9 @@ def _a6_packet(engine: ScopeEngine):
         "scientific_action_type": "A6_experimental_planning",
         "akta_record_hash": "sha256:" + ("a1" * 32),
     }
-    return engine.create_packet(record, trigger)
+    return engine.create_packet(
+        record, trigger, review_mode="bounded_execution_grant"
+    )
 
 
 def test_forged_required_role_vote_blocks_quorum(tmp_path, monkeypatch):
@@ -111,14 +116,14 @@ def test_forged_required_role_vote_blocks_quorum(tmp_path, monkeypatch):
     Ed25519Signer.generate_keypair(issuer_key, issuer_pub)
 
     engine = _engine_with_reviewers(tmp_path, {"r1": (key, pub, ["protocol_owner"])})
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json", review_mode="bounded_execution_grant")
     session = engine.create_review_session(
         packet, quorum_policy={"mode": "require_any", "required_roles": ["protocol_owner"]}
     )
     decision = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1", "protocol_owner"),
         _approval(engine),
     )
     signed = engine.sign_decision(decision, Ed25519Signer(key))
@@ -154,26 +159,22 @@ def test_revoked_reviewer_blocks_quorum(tmp_path, monkeypatch):
     d_ds = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "ds1", "role": "domain_scientist"},
+        independence_reviewer("ds1", "domain_scientist"),
         {
             "type": "approve_narrower_scope",
             "approved_scope": "single_validation_plan",
-            "approved_authorization_envelope": envelope_for_scope(
-                "single_validation_plan", engine.policy
-            ).to_dict(),
+            "approved_authorization_envelope": institutional_envelope_dict(engine.policy, "single_validation_plan"),
             "rationale": "ok",
         },
     )
     d_po = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "po1", "role": "protocol_owner"},
+        independence_reviewer("po1", "protocol_owner"),
         {
             "type": "approve_narrower_scope",
             "approved_scope": "single_validation_plan",
-            "approved_authorization_envelope": envelope_for_scope(
-                "single_validation_plan", engine.policy
-            ).to_dict(),
+            "approved_authorization_envelope": institutional_envelope_dict(engine.policy, "single_validation_plan"),
             "rationale": "ok",
         },
     )
@@ -206,27 +207,25 @@ def test_superseded_cannot_contribute(tmp_path, monkeypatch):
     Ed25519Signer.generate_keypair(issuer_key, issuer_pub)
 
     engine = _engine_with_reviewers(tmp_path, {"r1": (key, pub, ["protocol_owner"])})
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json", review_mode="bounded_execution_grant")
     session = engine.create_review_session(
         packet, quorum_policy={"mode": "require_any", "required_roles": ["protocol_owner"]}
     )
     d1 = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1", "protocol_owner"),
         {
             "type": "approve_narrower_scope",
             "approved_scope": "clarification_only",
-            "approved_authorization_envelope": envelope_for_scope(
-                "clarification_only", engine.policy
-            ).to_dict(),
+            "approved_authorization_envelope": institutional_envelope_dict(engine.policy, "clarification_only"),
             "rationale": "narrow first",
         },
     )
     d2 = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1", "protocol_owner"),
         _approval(engine),
         replace_vote=True,
     )
@@ -260,13 +259,11 @@ def test_same_reviewer_cannot_fill_two_roles_without_policy(tmp_path):
     engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "domain_scientist"},
+        independence_reviewer("r1", "domain_scientist"),
         {
             "type": "approve_narrower_scope",
             "approved_scope": "single_validation_plan",
-            "approved_authorization_envelope": envelope_for_scope(
-                "single_validation_plan", engine.policy
-            ).to_dict(),
+            "approved_authorization_envelope": institutional_envelope_dict(engine.policy, "single_validation_plan"),
             "rationale": "ok",
         },
     )
@@ -274,13 +271,11 @@ def test_same_reviewer_cannot_fill_two_roles_without_policy(tmp_path):
         engine.submit_session_decision(
             session,
             packet,
-            {"reviewer_id": "r1", "role": "protocol_owner"},
+            independence_reviewer("r1", "protocol_owner"),
             {
                 "type": "approve_narrower_scope",
                 "approved_scope": "single_validation_plan",
-                "approved_authorization_envelope": envelope_for_scope(
-                    "single_validation_plan", engine.policy
-                ).to_dict(),
+                "approved_authorization_envelope": institutional_envelope_dict(engine.policy, "single_validation_plan"),
                 "rationale": "ok",
             },
         )
@@ -300,26 +295,22 @@ def test_same_reviewer_two_roles_allowed_with_explicit_policy(tmp_path):
     engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "domain_scientist"},
+        independence_reviewer("r1", "domain_scientist"),
         {
             "type": "approve_narrower_scope",
             "approved_scope": "single_validation_plan",
-            "approved_authorization_envelope": envelope_for_scope(
-                "single_validation_plan", engine.policy
-            ).to_dict(),
+            "approved_authorization_envelope": institutional_envelope_dict(engine.policy, "single_validation_plan"),
             "rationale": "ok",
         },
     )
     engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1", "protocol_owner"),
         {
             "type": "approve_narrower_scope",
             "approved_scope": "single_validation_plan",
-            "approved_authorization_envelope": envelope_for_scope(
-                "single_validation_plan", engine.policy
-            ).to_dict(),
+            "approved_authorization_envelope": institutional_envelope_dict(engine.policy, "single_validation_plan"),
             "rationale": "ok",
         },
     )
@@ -339,14 +330,14 @@ def test_resolution_hash_changes_if_contributing_vote_changes(tmp_path, monkeypa
     Ed25519Signer.generate_keypair(issuer_key, issuer_pub)
 
     engine = _engine_with_reviewers(tmp_path, {"r1": (key, pub, ["protocol_owner"])})
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json", review_mode="bounded_execution_grant")
     session = engine.create_review_session(
         packet, quorum_policy={"mode": "require_any", "required_roles": ["protocol_owner"]}
     )
     d1 = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1", "protocol_owner"),
         _approval(engine, "clarification_only"),
     )
     s1 = engine.sign_decision(d1, Ed25519Signer(key))
@@ -362,7 +353,7 @@ def test_resolution_hash_changes_if_contributing_vote_changes(tmp_path, monkeypa
     d2 = engine.submit_session_decision(
         session2,
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1", "protocol_owner"),
         _approval(engine, "protocol_draft"),
     )
     s2 = engine.sign_decision(d2, Ed25519Signer(key))
@@ -401,26 +392,22 @@ def test_session_grant_source_references_every_verified_decision(tmp_path, monke
     d_ds = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "ds1", "role": "domain_scientist"},
+        independence_reviewer("ds1", "domain_scientist"),
         {
             "type": "approve_narrower_scope",
             "approved_scope": "single_validation_plan",
-            "approved_authorization_envelope": envelope_for_scope(
-                "single_validation_plan", engine.policy
-            ).to_dict(),
+            "approved_authorization_envelope": institutional_envelope_dict(engine.policy, "single_validation_plan"),
             "rationale": "ok",
         },
     )
     d_po = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "po1", "role": "protocol_owner"},
+        independence_reviewer("po1", "protocol_owner"),
         {
             "type": "approve_narrower_scope",
             "approved_scope": "single_validation_plan",
-            "approved_authorization_envelope": envelope_for_scope(
-                "single_validation_plan", engine.policy
-            ).to_dict(),
+            "approved_authorization_envelope": institutional_envelope_dict(engine.policy, "single_validation_plan"),
             "rationale": "ok",
         },
     )
