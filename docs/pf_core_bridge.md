@@ -28,10 +28,12 @@ Sample output shape: [adapters/pf_core/examples/pf_obligation.json](../adapters/
 - `constraints` — protocol version, single-use flags
 - `expiration` — invalidation triggers
 - Signature fields — copied when present on signed grant
+- `action_chain_id` / `pf_trace_id` / `pf_trace_hash` — round-tripped for runtime evidence reconstruction (SCOPE-AS-05)
 
-PF-Core verifies that runtime traces respect these obligations. SCOPE defines permission; PF-Core verifies compliance.
+PF-Core verifies that runtime traces respect these obligations. SCOPE defines permission; PF-Core verifies compliance. OVK remains out-of-repo for this release (see [ADR-0007](adr/0007-runtime-evidence-and-ovk-boundary.md)).
 
 ## Related documentation
 
 - [pcs_export.md](pcs_export.md) — PCS bundle includes `pf_obligation.json`
+- [migration_runtime_evidence.md](migration_runtime_evidence.md) — runtime audit events
 - [akta_scope_demo.md](akta_scope_demo.md) — end-to-end export demo

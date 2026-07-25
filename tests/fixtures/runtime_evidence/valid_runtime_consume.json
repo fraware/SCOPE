@@ -1,0 +1,24 @@
+{
+  "schema_version": "scope-runtime-evidence-v1",
+  "action_chain_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "grant_id": "SCOPE-GRANT-AS05",
+  "grant_hash": "sha256:abababababababababababababababababababababababababababababababab",
+  "pf_trace_ref": null,
+  "pcs_release_ref": null,
+  "evidence_subtype": "runtime_consume",
+  "disposition": "allow",
+  "code": "allowed",
+  "reason": null,
+  "requested_tool": "protocol_editor.draft_change",
+  "action_hash": "sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+  "remaining_authority": {
+    "uses_consumed": 1,
+    "maximum_uses": 1,
+    "remaining_uses": 0,
+    "single_use": true,
+    "status": "exhausted"
+  },
+  "idempotency_key": "idem-1",
+  "idempotent_replay": false,
+  "atomic": true
+}

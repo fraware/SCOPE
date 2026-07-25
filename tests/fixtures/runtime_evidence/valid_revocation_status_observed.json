@@ -1,0 +1,15 @@
+{
+  "schema_version": "scope-runtime-evidence-v1",
+  "action_chain_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "grant_id": "SCOPE-GRANT-AS05",
+  "grant_hash": "sha256:abababababababababababababababababababababababababababababababab",
+  "pf_trace_ref": null,
+  "pcs_release_ref": null,
+  "evidence_subtype": "revocation_status_observed",
+  "checked_at": "2026-07-24T12:00:00Z",
+  "revoked": false,
+  "superseded": false,
+  "expired": false,
+  "absolute_expiration": "2099-01-01T00:00:00Z",
+  "reason": null
+}

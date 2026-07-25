@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scope.dev/schemas/runtime_evidence_event.schema.json",
+  "title": "SCOPE Runtime Evidence Event Payload",
+  "description": "Stable metadata payloads for runtime_preflight, runtime_consume, runtime_blocked, and revocation_status_observed ledger subtypes (SCOPE-AS-05).",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "evidence_subtype",
+    "action_chain_id",
+    "grant_id",
+    "grant_hash",
+    "pf_trace_ref",
+    "pcs_release_ref"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "scope-runtime-evidence-v1"
+    },
+    "evidence_subtype": {
+      "type": "string",
+      "enum": [
+        "runtime_preflight",
+        "runtime_consume",
+        "runtime_blocked",
+        "revocation_status_observed"
+      ]
+    },
+    "action_chain_id": {
+      "type": ["string", "null"],
+      "format": "uuid"
+    },
+    "grant_id": { "type": ["string", "null"] },
+    "grant_hash": {
+      "anyOf": [
+        { "type": "null" },
+        { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+      ]
+    },
+    "pf_trace_ref": {
+      "type": ["object", "null"],
+      "required": ["pf_trace_id", "pf_trace_hash"],
+      "properties": {
+        "pf_trace_id": { "type": "string", "minLength": 1 },
+        "pf_trace_hash": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "pcs_release_ref": {
+      "type": ["object", "null"],
+      "required": ["pcs_release_id", "pcs_release_hash"],
+      "properties": {
+        "pcs_release_id": { "type": "string", "minLength": 1 },
+        "pcs_release_hash": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "disposition": { "type": "string", "enum": ["allow", "block"] },
+    "code": { "type": ["string", "null"] },
+    "reason": { "type": ["string", "null"] },
+    "requested_tool": { "type": ["string", "null"] },
+    "action_hash": {
+      "anyOf": [
+        { "type": "null" },
+        { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+      ]
+    },
+    "remaining_authority": {
+      "type": "object",
+      "required": [
+        "uses_consumed",
+        "maximum_uses",
+        "remaining_uses",
+        "single_use",
+        "status"
+      ],
+      "properties": {
+        "uses_consumed": { "type": "integer", "minimum": 0 },
+        "maximum_uses": { "type": ["integer", "null"], "minimum": 1 },
+        "remaining_uses": { "type": ["integer", "null"], "minimum": 0 },
+        "single_use": { "type": "boolean" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "active",
+            "exhausted",
+            "blocked",
+            "revoked",
+            "superseded",
+            "expired"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "idempotency_key": { "type": "string", "minLength": 1 },
+    "idempotent_replay": { "type": "boolean" },
+    "atomic": { "type": "boolean" },
+    "normalized_from": { "type": ["string", "null"] },
+    "confirmed": { "type": "boolean" },
+    "checked_at": { "type": "string", "format": "date-time" },
+    "revoked": { "type": "boolean" },
+    "superseded": { "type": "boolean" },
+    "expired": { "type": "boolean" },
+    "absolute_expiration": { "type": ["string", "null"] }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "evidence_subtype": { "const": "runtime_preflight" } } },
+      "then": {
+        "required": [
+          "disposition",
+          "code",
+          "reason",
+          "requested_tool",
+          "action_hash",
+          "remaining_authority"
+        ]
+      }
+    },
+    {
+      "if": { "properties": { "evidence_subtype": { "const": "runtime_consume" } } },
+      "then": {
+        "required": [
+          "disposition",
+          "code",
+          "reason",
+          "requested_tool",
+          "action_hash",
+          "remaining_authority",
+          "idempotency_key",
+          "idempotent_replay",
+          "atomic"
+        ],
+        "properties": {
+          "atomic": { "const": true }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "evidence_subtype": { "const": "runtime_blocked" } } },
+      "then": {
+        "required": [
+          "disposition",
+          "code",
+          "reason",
+          "requested_tool",
+          "action_hash",
+          "remaining_authority",
+          "confirmed"
+        ],
+        "properties": {
+          "disposition": { "const": "block" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "evidence_subtype": { "const": "revocation_status_observed" }
+        }
+      },
+      "then": {
+        "required": [
+          "checked_at",
+          "revoked",
+          "superseded",
+          "expired",
+          "absolute_expiration"
+        ]
+      }
+    }
+  ],
+  "additionalProperties": false
+}

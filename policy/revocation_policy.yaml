@@ -1,0 +1,7 @@
+version: scope-revocation-policy-v1
+revocation_policy_id: scope-ledger-revoke-v1
+ledger_revoke_path: grant_revoked
+description: >
+  Institutional grants revoke via the append-only ledger event type grant_revoked
+  (ScopeEngine.revoke_grant, CLI `scope grant revoke`, REST POST /v0/grants/revoke).
+  Grants embed revocation_policy_id and ledger_revoke_path in provenance at issue time.
