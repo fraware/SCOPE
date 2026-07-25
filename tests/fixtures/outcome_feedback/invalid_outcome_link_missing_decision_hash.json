@@ -1,0 +1,15 @@
+{
+  "schema_version": "scope-outcome-link-v1",
+  "outcome_link_id": "SCOPE-OUT-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "action_chain_id": "11111111-1111-4111-8111-111111111111",
+  "decision_id": "SCOPE-DEC-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+  "grant_id": null,
+  "grant_hash": null,
+  "execution_run_id": null,
+  "scientific_memory_outcome_id": null,
+  "calibration_refs": null,
+  "outcome_class": "not_observed",
+  "recorded_at": "2026-07-24T12:00:00Z",
+  "notes": null,
+  "outcome_hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+}

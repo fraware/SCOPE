@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scope.dev/schemas/scope_reviewer_reflection.schema.json",
+  "title": "SCOPE Reviewer Reflection",
+  "description": "Append-only reviewer reflection artifact that points at an original decision_hash (SCOPE-AS-06 / ADR-0008). Reflections never patch or rewrite signed decision bytes.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "reflection_id",
+    "action_chain_id",
+    "decision_id",
+    "decision_hash",
+    "reviewer_id",
+    "reflected_at",
+    "reflection_body",
+    "reflection_hash"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "scope-reviewer-reflection-v1"
+    },
+    "reflection_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "action_chain_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "UUID4 shared with the original decision chain"
+    },
+    "decision_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "decision_hash": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "description": "Hash of the original immutable decision; reflections must not alter this decision"
+    },
+    "reviewer_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reflected_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "reflection_body": {
+      "type": "object",
+      "required": ["summary"],
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "type": ["string", "null"]
+        },
+        "would_decide_differently": {
+          "type": ["boolean", "null"]
+        },
+        "lessons": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "reflection_hash": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    }
+  },
+  "additionalProperties": false
+}
