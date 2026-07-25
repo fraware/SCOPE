@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scope.dev/schemas/action_chain_refs.schema.json",
+  "title": "SCOPE Action Chain References",
+  "description": "Typed upstream/downstream identity and digest bindings for one proposed-action lifecycle. Nullables remain absent or null until the referenced artifact exists; referencing a missing id while claiming presence is fail-closed at enforcement time.",
+  "type": "object",
+  "required": ["action_chain_id"],
+  "properties": {
+    "action_chain_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "UUID4 stable for the proposed action lifecycle"
+    },
+    "proposed_action_id": { "type": ["string", "null"] },
+    "proposed_action_hash": {
+      "type": ["string", "null"],
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "akta_decision_id": { "type": ["string", "null"] },
+    "akta_decision_hash": {
+      "type": ["string", "null"],
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "akta_record_id": { "type": ["string", "null"] },
+    "akta_record_hash": {
+      "type": ["string", "null"],
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "review_trigger_id": { "type": ["string", "null"] },
+    "review_trigger_hash": {
+      "type": ["string", "null"],
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "vsa_evidence_bundle_id": { "type": ["string", "null"] },
+    "vsa_evidence_bundle_hash": {
+      "type": ["string", "null"],
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "packet_id": { "type": ["string", "null"] },
+    "packet_hash": {
+      "type": ["string", "null"],
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "content_revision": {
+      "type": ["integer", "null"],
+      "minimum": 1
+    },
+    "reviewer_id": { "type": ["string", "null"] },
+    "reviewer_role": { "type": ["string", "null"] },
+    "decision_id": { "type": ["string", "null"] },
+    "decision_hash": {
+      "type": ["string", "null"],
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "grant_id": { "type": ["string", "null"] },
+    "grant_hash": {
+      "type": ["string", "null"],
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "pf_trace_id": { "type": ["string", "null"] },
+    "pf_trace_hash": {
+      "type": ["string", "null"],
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "pcs_release_id": { "type": ["string", "null"] },
+    "pcs_release_hash": {
+      "type": ["string", "null"],
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "execution_run_id": { "type": ["string", "null"] },
+    "scientific_memory_outcome_id": { "type": ["string", "null"] }
+  },
+  "additionalProperties": false
+}

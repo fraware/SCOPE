@@ -6,7 +6,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Mapping, cast
 
 import jsonschema
 
@@ -14,8 +14,15 @@ from adapters.akta.evidence_vocab import apply_evidence_normalization
 from adapters.akta.field_extraction import merge_akta_inputs
 from scope.config import review_route_promotion_enabled
 from scope.errors import SchemaValidationError
-from scope.hash import attach_hash
-from scope.ids import new_packet_id as _new_packet_id
+from scope.ids import new_action_chain_id, new_packet_id as _new_packet_id
+from scope.packet_finalizer import (
+    FinalizedPacket,
+    finalize_packet,
+    is_legacy_packet,
+    revise_packet_body,
+    thaw_packet,
+    verify_packet_integrity,
+)
 from scope.policy import PolicyStore
 from scope.schema_util import load_schema
 from scope.scopes import resolve_requested_scope_from_tool, validate_scope
@@ -94,7 +101,9 @@ class PacketBuilder:
         akta_trigger: str | Path | dict[str, Any] | None = None,
         *,
         vsa_report: str | Path | dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
+        action_chain_id: str | None = None,
+        review_mode: str | None = None,
+    ) -> FinalizedPacket:
         record = _load_json(akta_record)
         trigger = _load_json(akta_trigger)
 
@@ -136,6 +145,13 @@ class PacketBuilder:
         )
         if review_trigger_hash:
             source["review_trigger_hash"] = review_trigger_hash
+
+        proposed_action_id = (
+            merged.get("proposed_action_id")
+            or merged.get("requested_action")
+        )
+        if proposed_action_id:
+            source["proposed_action_id"] = str(proposed_action_id)
 
         requested_scope, review_route, scope_inference_source = _resolve_requested_scope(
             merged, self.policy
@@ -196,9 +212,11 @@ class PacketBuilder:
 
         from scope._version import __version__
 
-        packet: dict[str, Any] = {
+        draft: dict[str, Any] = {
             "packet_id": _new_packet_id(),
             "packet_version": __version__,
+            "content_revision": 1,
+            "action_chain_id": action_chain_id or new_action_chain_id(),
             "created_at": _utc_now(),
             "source": source,
             "review_request": review_request,
@@ -207,10 +225,48 @@ class PacketBuilder:
             "akta_constraints": akta_constraints,
             "decision_options": self.policy.allowed_decisions(action_type),
         }
-        packet = attach_hash(packet, "packet_hash")
+        from scope.review_mode import default_review_mode_for_new_packet
+
+        stamped_mode = default_review_mode_for_new_packet(review_mode)
+        if stamped_mode:
+            draft["review_mode"] = stamped_mode
+        packet = finalize_packet(draft)
         self.validate(packet)
         return packet
 
-    def validate(self, packet: dict[str, Any]) -> None:
+    def revise(
+        self,
+        prior: Mapping[str, Any],
+        *,
+        vsa_report: str | Path | dict[str, Any] | None = None,
+        review_artifacts_update: Mapping[str, Any] | None = None,
+        source_update: Mapping[str, Any] | None = None,
+        scientific_context_update: Mapping[str, Any] | None = None,
+        review_mode: str | None = None,
+    ) -> FinalizedPacket:
+        """Create a new freeze-profile revision; never mutates the prior packet."""
+        updates = dict(review_artifacts_update or {})
+        if vsa_report is not None:
+            from adapters.vsa.import_report import import_vsa_report
+
+            updates["vsa_report"] = import_vsa_report(vsa_report)
+        draft = revise_packet_body(
+            prior,
+            review_artifacts_update=updates or None,
+            source_update=source_update,
+            scientific_context_update=scientific_context_update,
+            review_mode=review_mode,
+        )
+        from scope._version import __version__
+
+        draft["packet_version"] = __version__
+        packet = finalize_packet(draft)
+        self.validate(packet)
+        return packet
+
+    def validate(self, packet: Mapping[str, Any]) -> None:
+        body = thaw_packet(packet)
         if self.schema:
-            jsonschema.validate(instance=packet, schema=self.schema)
+            jsonschema.validate(instance=body, schema=self.schema)
+        if not is_legacy_packet(body):
+            verify_packet_integrity(body)
