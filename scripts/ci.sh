@@ -38,7 +38,11 @@ export SCOPE_CI_PROFILE="$PROFILE"
 
 python -m pip install --upgrade pip setuptools wheel
 
-# Install contracts from the monorepo path (declared pin remains ==2.1.0).
+# Install contracts from the monorepo path (declared pin remains ==2.2.0).
+# Editable path keeps require_action_chain_id / institutional validators in sync
+# with in-repo source; release tags must still pin the published wheel hash.
+# Stale site-packages wheels without AS kwargs fail closed via
+# scripts/check_contracts_as_coherence.py (also run by offline gates).
 python -m pip install -e "./scientific-authorization-contracts"
 if [[ "$PROFILE" == "institutional" ]]; then
   python -m pip install -e ".[dev,postgres]"
@@ -46,6 +50,7 @@ else
   python -m pip install -e ".[dev]"
 fi
 
+python scripts/check_contracts_as_coherence.py
 ruff check scope tests evals adapters
 mypy scope
 # Unit suite: exclude live_contract / live_postgres markers (env-dependent).
@@ -56,6 +61,8 @@ python scripts/check_clean_venv_imports.py
 python evals/run_review_cases.py --extended
 python scripts/verify_pilot_fixtures.py
 python scripts/reconstruct_pilot_chain.py
+# Institutional offline gates (AS-01..AS-08 + full-stack fixture; no Postgres).
+python scripts/run_institutional_offline_gates.py
 
 # Optional dependency scan when pip-audit is available.
 # Fail-closed on release branches; advisory elsewhere.
