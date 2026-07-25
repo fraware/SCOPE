@@ -1,0 +1,22 @@
+{
+  "work_item": "SCOPE-AS-08",
+  "captured_at": "2026-07-24",
+  "base_git_rev": "8e0c9da1f96447660f7bec75bb2489ba3910882f",
+  "python": "3.12.10",
+  "pytest": "8.2.0",
+  "gates": {
+    "test_as08_institutional_pilot_release": {"passed": 16, "failed": 0},
+    "adversarial_as01_through_as08": {"passed": 89, "failed": 0, "duration_s": 28.13},
+    "institutional_stack_reconstruction": {"status": "PASS"},
+    "classic_pilot_fixtures": {"status": "PASS", "scenarios": 5}
+  },
+  "fixture": "examples/institutional_pilot_as",
+  "offline_gates_script": "scripts/run_institutional_offline_gates.py",
+  "external_skipped": [
+    "live_postgres_institutional_ci",
+    "live_idp",
+    "live_worm_object_lock",
+    "live_remote_ledger",
+    "live_sibling_contracts"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "grants_bound_to_approved_action": "AS-04",
+  "immutable_packet_per_review": "AS-01",
+  "metrics_without_scientific_truth_claims": "AS-07",
+  "outcomes_append_only": "AS-06",
+  "pilot_release_and_reconstruction": "AS-08",
+  "reviewer_independence_evidence": "AS-02",
+  "runtime_reconstructable": "AS-05",
+  "shadow_cannot_authorize": "AS-03"
+}

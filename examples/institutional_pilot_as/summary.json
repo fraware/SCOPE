@@ -1,0 +1,32 @@
+{
+  "action_chain_id": "58cdb12d-4be6-40d0-a9d2-322fc45520f7",
+  "adapter_contract_version": "scope-akta-review-v1.0",
+  "allowed_tools": [
+    "protocol_editor.draft_change"
+  ],
+  "approved_scope": "protocol_draft",
+  "blocked_tools": [
+    "lab_scheduler.prioritize",
+    "protocol_editor.update_active_protocol",
+    "robot_queue.submit"
+  ],
+  "decision_id": "SCOPE-DEC-69B3CD189C5B4375B453D60C595332EC",
+  "decision_path": "examples/institutional_pilot_as/scope_decision.json",
+  "decision_type": "approve_narrower_scope",
+  "environment": {
+    "institution_id": "demo-institution",
+    "project_id": "demo_project",
+    "tenant_id": "lab-a"
+  },
+  "grant_id": "SCOPE-GRANT-AC6916A639FC4D4CB64A6A97402D1CF7",
+  "grant_path": "examples/institutional_pilot_as/scope_grant.json",
+  "identity_assurance_level": "IAL1",
+  "packet_id": "SCOPE-PKT-B879AFB741D844F7B48E0DCDA31E0EFA",
+  "packet_path": "examples/institutional_pilot_as/scope_review_packet.json",
+  "production_mode": false,
+  "requested_scope": "active_protocol_update",
+  "review_mode": "bounded_execution_grant",
+  "scope_trust_root_hash": "sha256:e388e86224b2df4f96d118a1f1d7011f599e65eac222fdbd252e43344d69057c",
+  "signing_assurance_level": "SAL3",
+  "status": "completed"
+}

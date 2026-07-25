@@ -1,0 +1,184 @@
+{
+  "authorization": {
+    "allowed_tools": [
+      "protocol_editor.draft_change"
+    ],
+    "approved_actions": [
+      "A5_protocol_modification"
+    ],
+    "approved_scope": "protocol_draft",
+    "authorization_envelope": {
+      "allowed_tools": [
+        "protocol_editor.draft_change"
+      ],
+      "blocked_tools": [
+        "lab_scheduler.prioritize",
+        "protocol_editor.update_active_protocol",
+        "robot_queue.submit"
+      ],
+      "capability_id": "CAP-1058C4AF6E2E487B8480250E21501782",
+      "cardinality": {
+        "maximum_items": 1,
+        "maximum_uses": 1,
+        "mode": "single"
+      },
+      "constraints": {},
+      "envelope_version": "scientific-authorization-envelope-v2",
+      "environment": {
+        "domain_overlay": "materials_v0.1",
+        "institution_id": "demo-institution",
+        "project_id": "demo_project",
+        "tenant_id": "lab-a"
+      },
+      "expiration": {
+        "absolute_expiration": "2099-01-01T00:00:00Z",
+        "expires_after": [
+          "policy_version_change",
+          "protocol_version_change"
+        ]
+      },
+      "family": "protocol",
+      "operation": "draft",
+      "responsibility_ceiling": "R4_methodological_modification",
+      "target": {
+        "protocol_id": "protocol-v3",
+        "protocol_version": "protocol_v3",
+        "type": "protocol"
+      }
+    },
+    "blocked_tools": [
+      "lab_scheduler.prioritize",
+      "protocol_editor.update_active_protocol",
+      "robot_queue.submit"
+    ],
+    "max_responsibility_level": "R4_methodological_modification"
+  },
+  "authorization_schema_hash": "sha256:fb71236a9348edb20714b5ffc05524648e198f914c34433bb14e71122583fbc7",
+  "authorization_schema_version": "scientific-authorization-envelope-v2",
+  "capability_families_vocab_hash": "sha256:3a3547de8514d0d1488e1c5adceaf62a3034521a80c6ea650a4c91f5a0774b84",
+  "constraint_types_vocab_hash": "sha256:e4bcde8b0327c4b499dca46f18c1a952a6ca2dfa5f33aa322a8477c67f819cc4",
+  "constraints": {
+    "domain_overlay": "materials_v0.1",
+    "evidence_state": "E2_preliminary_signal",
+    "institution_id": "demo-institution",
+    "model_version": null,
+    "project_id": "demo_project",
+    "protocol_version": "protocol_v3",
+    "requires_pf_core_trace": true,
+    "requires_recording": true,
+    "single_use": true,
+    "tenant_id": "lab-a",
+    "tool_registry_version": null,
+    "validation_status": "V1_literature_supported"
+  },
+  "contracts_package_hash": "sha256:b063cdf8431b83f77d5dc03234548444ee2f39fc8be9b82fd41d0b12a41a6fb0",
+  "contracts_package_version": "2.2.0",
+  "created_at": "2026-07-24T23:57:13Z",
+  "expiration": {
+    "absolute_expiration": "2099-01-01T00:00:00Z",
+    "expires_after": [
+      "evidence_state_change",
+      "policy_version_change",
+      "protocol_version_change"
+    ],
+    "expires_on": [
+      "protocol_version_change",
+      "evidence_state_change",
+      "policy_version_change"
+    ]
+  },
+  "expiration_events_vocab_hash": "sha256:e9ce608233fed92f2c4801c4eb6a40834b228e0879fee3e47b8920771d8844f7",
+  "grant_hash": "sha256:15b9d3a6d677892495a0f3c09877f16347292b3f90770c3e32b76cbf419f9335",
+  "grant_id": "SCOPE-GRANT-AC6916A639FC4D4CB64A6A97402D1CF7",
+  "grant_schema_hash": "sha256:f02eca6194cdc793b53061e66ba899c359921e676c583360636bfa1399b07bd2",
+  "grant_signature": "o6HymgGYcmFbWKJDttOYyiwEduxEmVz67ASeOtfuQ9Xuwq1Xy1zxJLBteFyPM0WAKmSmKbaB6iTDGHyaM8/0AA==",
+  "grant_status_schema_hash": "sha256:30530607e71b9e3e3317786dd148d98769c8e95829be4aa45aac448d6c4f04ed",
+  "grant_version": "2.2.0",
+  "issuer": {
+    "issuer_identity": "scope-authorization-service",
+    "issuer_key_id": "sha256:0e6debafc4b89424ebeda28f1b490e77c00738c30aa3d4003f228c0ba2f02492"
+  },
+  "operations_vocab_hash": "sha256:52799eec7f4a28a1f77239b16ed67b14838407dcad122f8b1ba91cd1d1538ec7",
+  "provenance": {
+    "akta_policy_hash": null,
+    "authority_checks": {
+      "delegation_id": null,
+      "rbac_enforced": false,
+      "rbac_role_valid": false,
+      "scope_approval_valid": true,
+      "scope_role_valid": true
+    },
+    "authorization_manifest_hash": "sha256:e388e86224b2df4f96d118a1f1d7011f599e65eac222fdbd252e43344d69057c",
+    "authorization_schema_hash": "sha256:fb71236a9348edb20714b5ffc05524648e198f914c34433bb14e71122583fbc7",
+    "authorization_schema_version": "scientific-authorization-envelope-v2",
+    "capability_families_hash": "sha256:d5340d36882e389dcf1a61a353625f8e8fa18a90f45e69faeb7e86b3296f05ab",
+    "capability_families_vocab_hash": "sha256:3a3547de8514d0d1488e1c5adceaf62a3034521a80c6ea650a4c91f5a0774b84",
+    "constraint_types_vocab_hash": "sha256:e4bcde8b0327c4b499dca46f18c1a952a6ca2dfa5f33aa322a8477c67f819cc4",
+    "contracts_package_hash": "sha256:b063cdf8431b83f77d5dc03234548444ee2f39fc8be9b82fd41d0b12a41a6fb0",
+    "contracts_package_version": "2.2.0",
+    "domain_overlay_hash": "sha256:5633366805567b3af71efedf5771f97557502b17ac2f707454825a150f1ff90e",
+    "effective_authorization_policy_hash": "sha256:e388e86224b2df4f96d118a1f1d7011f599e65eac222fdbd252e43344d69057c",
+    "expiration_events_vocab_hash": "sha256:e9ce608233fed92f2c4801c4eb6a40834b228e0879fee3e47b8920771d8844f7",
+    "grant_schema_hash": "sha256:f02eca6194cdc793b53061e66ba899c359921e676c583360636bfa1399b07bd2",
+    "grant_status_schema_hash": "sha256:30530607e71b9e3e3317786dd148d98769c8e95829be4aa45aac448d6c4f04ed",
+    "identity_assurance_level": "IAL1",
+    "identity_policy_hash": "sha256:a8cdac73a7c82de7228577eaa6b4e06fa8f644ecb318f22561d6c7adf73d7e8d",
+    "identity_source": "local_signed_key",
+    "key_registry_hash": "sha256:bbdd29a6f89ad453bdd78259e02696631a553d79bc4077e8b04e2e2a2bfa31a2",
+    "ledger_revoke_path": "grant_revoked",
+    "manifest_hash": "sha256:e388e86224b2df4f96d118a1f1d7011f599e65eac222fdbd252e43344d69057c",
+    "operation_partial_orders_hash": "sha256:f6a539137a79a6298c1597e346e67db5fd903bd0d4a6e6221e70ee908ab8d359",
+    "operations_vocab_hash": "sha256:52799eec7f4a28a1f77239b16ed67b14838407dcad122f8b1ba91cd1d1538ec7",
+    "policy_signing_key_registry_hash": "sha256:35933d2578ff4db070df3fc7db957a364060e8e486d50e77cfec7bba3547c802",
+    "rbac_policy_hash": "sha256:256b8a538ba4b1cdf405d1520e8590c3932344202ee99353263a83951407511a",
+    "reviewer_key_registry_hash": "sha256:bbdd29a6f89ad453bdd78259e02696631a553d79bc4077e8b04e2e2a2bfa31a2",
+    "reviewer_key_registry_version": "institutional-pilot-as-registry-v1",
+    "reviewer_role_policy_hash": "sha256:31826a8e9b30164f3bd1d7004b79c3eebe6478fdc0e69617abd22a0d41c5ad73",
+    "revocation_policy_id": "scope-ledger-revoke-v1",
+    "role_resolution_source": "local_signed_key",
+    "runtime_evaluator_registry_hash": "sha256:b614822c5f51d7e8b3237f813b03174637651ad93594497a427b43c8887887be",
+    "scope_policy_hash": "sha256:31826a8e9b30164f3bd1d7004b79c3eebe6478fdc0e69617abd22a0d41c5ad73",
+    "scope_policy_version": "scope-core-v1.0",
+    "scope_trust_root_hash": "sha256:e388e86224b2df4f96d118a1f1d7011f599e65eac222fdbd252e43344d69057c",
+    "signing_assurance_level": "SAL3",
+    "signing_policy_hash": "sha256:f586dfb94ea8c4b205408b8435c6a63c73ac64f19fc9e9c3c860af03a11fc74d",
+    "target_types_vocab_hash": "sha256:82ea6e600a9f4c49f5a63d01344615b217f5ef4895a6a8160803eec1dc52e7e0",
+    "verification_timestamp": "2026-07-24T23:57:13Z",
+    "verified_identity_assurance": "IAL3",
+    "verified_key_id": "sha256:feea3a0b74927afa9286237e5da1e13e3538f9eb8f9515790e81555a0ec3d6f3",
+    "verified_packet_hash": "sha256:9d75c3698ab7159dafd2a782f133712668201c7b3aed1d108cc68d8a539edb7a",
+    "verified_policy_manifest_hash": "sha256:e388e86224b2df4f96d118a1f1d7011f599e65eac222fdbd252e43344d69057c",
+    "verified_reviewer_id": "r1"
+  },
+  "runtime_evaluator_registry_hash": "sha256:b614822c5f51d7e8b3237f813b03174637651ad93594497a427b43c8887887be",
+  "signature_algorithm": "Ed25519",
+  "signed_payload_hash": "sha256:15b9d3a6d677892495a0f3c09877f16347292b3f90770c3e32b76cbf419f9335",
+  "source": {
+    "action_chain_id": "58cdb12d-4be6-40d0-a9d2-322fc45520f7",
+    "akta_record_hash": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "akta_record_id": "AKTA-SAR-000001",
+    "artifact_digests": {
+      "akta_record": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "review_artifacts.ai_output_ref": "sha256:5a9e16edfc094aca8320c201b08f2547f2fc9592a734b682673478b39237c69b",
+      "review_artifacts.ai_output_summary": "sha256:91f36ce1aca6f8840e3cd7675e0b34f13cb223740950fe7cd1daad6a647e7693",
+      "review_artifacts.evidence_report_ref": "sha256:87ddea666400224ff7239ae38006279fcd8f76259115a44b3260cd88e261b282",
+      "review_artifacts.protocol_diff_ref": "sha256:7c76443b32a7d3c6fee27e44a05fd334e5c800dee1e3299de9bc03c2752587d0",
+      "review_trigger": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+    },
+    "decision_hash": "sha256:585f56d64b5a695ea4da928f031478b27a6cf0c71602ef6516805288e533f192",
+    "decision_id": "SCOPE-DEC-69B3CD189C5B4375B453D60C595332EC",
+    "decision_signature_refs": [
+      {
+        "decision_id": "SCOPE-DEC-69B3CD189C5B4375B453D60C595332EC",
+        "decision_signature": "caoUFu3p1a76vyB6acaD0KPx5HqB2fm1dQK+P3y+3bHb7O69R3qcXJYlpTo5G6otC6pVy80JV/JJ8un796reDg==",
+        "reviewer_public_key_ref": "sha256:feea3a0b74927afa9286237e5da1e13e3538f9eb8f9515790e81555a0ec3d6f3",
+        "signed_payload_hash": "sha256:585f56d64b5a695ea4da928f031478b27a6cf0c71602ef6516805288e533f192"
+      }
+    ],
+    "packet_hash": "sha256:9d75c3698ab7159dafd2a782f133712668201c7b3aed1d108cc68d8a539edb7a",
+    "packet_id": "SCOPE-PKT-B879AFB741D844F7B48E0DCDA31E0EFA",
+    "review_trigger_hash": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "review_trigger_id": "AKTA-REVTRIG-000001"
+  },
+  "target_types_vocab_hash": "sha256:82ea6e600a9f4c49f5a63d01344615b217f5ef4895a6a8160803eec1dc52e7e0"
+}

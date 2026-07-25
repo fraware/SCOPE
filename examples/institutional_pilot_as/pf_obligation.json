@@ -1,0 +1,47 @@
+{
+  "action_chain_id": "58cdb12d-4be6-40d0-a9d2-322fc45520f7",
+  "action_chain_refs": {
+    "decision_hash": "sha256:585f56d64b5a695ea4da928f031478b27a6cf0c71602ef6516805288e533f192",
+    "decision_id": "SCOPE-DEC-69B3CD189C5B4375B453D60C595332EC",
+    "packet_hash": "sha256:9d75c3698ab7159dafd2a782f133712668201c7b3aed1d108cc68d8a539edb7a",
+    "packet_id": "SCOPE-PKT-B879AFB741D844F7B48E0DCDA31E0EFA"
+  },
+  "approved_scope": "protocol_draft",
+  "blocked_tools": [
+    "lab_scheduler.prioritize",
+    "protocol_editor.update_active_protocol",
+    "robot_queue.submit"
+  ],
+  "constraints": {
+    "protocol_version": "protocol_v3",
+    "requires_pf_core_trace": true,
+    "single_use": true
+  },
+  "expiration": {
+    "absolute_expiration": "2099-01-01T00:00:00Z",
+    "expires_after": [
+      "evidence_state_change",
+      "policy_version_change",
+      "protocol_version_change"
+    ],
+    "expires_on": [
+      "protocol_version_change",
+      "evidence_state_change",
+      "policy_version_change"
+    ]
+  },
+  "grant_hash": "sha256:15b9d3a6d677892495a0f3c09877f16347292b3f90770c3e32b76cbf419f9335",
+  "grant_id": "SCOPE-GRANT-AC6916A639FC4D4CB64A6A97402D1CF7",
+  "grant_signature": "o6HymgGYcmFbWKJDttOYyiwEduxEmVz67ASeOtfuQ9Xuwq1Xy1zxJLBteFyPM0WAKmSmKbaB6iTDGHyaM8/0AA==",
+  "max_responsibility_level": "R4_methodological_modification",
+  "obligation_hash": "sha256:8f2b9b2fbe3666e17656726067f80812b7e7f02fe22a51278faacf17aae5cc2b",
+  "obligation_version": "pf-core-v0.5",
+  "permitted_tools": [
+    "protocol_editor.draft_change"
+  ],
+  "pf_trace_hash": "sha256:8f2b9b2fbe3666e17656726067f80812b7e7f02fe22a51278faacf17aae5cc2b",
+  "pf_trace_id": "SCOPE-GRANT-AC6916A639FC4D4CB64A6A97402D1CF7",
+  "signature_algorithm": "Ed25519",
+  "signed_payload_hash": "sha256:15b9d3a6d677892495a0f3c09877f16347292b3f90770c3e32b76cbf419f9335",
+  "verification_mode": "enforce_at_runtime"
+}
