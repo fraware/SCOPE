@@ -1,0 +1,31 @@
+{
+  "manifest_version": "pcs-v0.5",
+  "artifacts": [
+    "scope_packet.json",
+    "scope_decision.json",
+    "scope_grant.json",
+    "pf_obligation.json"
+  ],
+  "hashes": {
+    "scope_packet.json": "sha256:0101010101010101010101010101010101010101010101010101010101010101",
+    "scope_decision.json": "sha256:0202020202020202020202020202020202020202020202020202020202020202",
+    "scope_grant.json": "sha256:0303030303030303030303030303030303030303030303030303030303030303",
+    "pf_obligation.json": "sha256:0404040404040404040404040404040404040404040404040404040404040404"
+  },
+  "source": {
+    "akta_record_id": "AKTA-AS05",
+    "packet_id": "SCOPE-PKT-AS05",
+    "decision_id": "SCOPE-DEC-AS05",
+    "grant_id": "SCOPE-GRANT-AS05",
+    "action_chain_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+  },
+  "action_chain_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "pcs_release_id": "SCOPE-GRANT-AS05",
+  "pcs_release_hash": "sha256:abababababababababababababababababababababababababababababababab",
+  "manifest_hash": "sha256:abababababababababababababababababababababababababababababababab",
+  "pf_trace_ref": {
+    "pf_trace_id": "SCOPE-GRANT-AS05",
+    "pf_trace_hash": "sha256:abababababababababababababababababababababababababababababababab"
+  },
+  "scope_trust_root_hash": "sha256:39a9d6fbfa046b6e066baa220ed1a7d42f1cb61aed6cd894dd4e06219819a8cc"
+}

@@ -1,10 +1,11 @@
-# Key Management (v0.7)
+# Key Management
 
 SCOPE supports optional local binding between `reviewer_id` and Ed25519 public keys via `policy/reviewer_key_registry.yaml`.
+Operator runbook: [runbooks/key_management.md](runbooks/key_management.md).
 
 See also [signing_assurance.md](signing_assurance.md) and [trusted_boundary.md](trusted_boundary.md).
 
-## Issuer and authorization-manifest keys (v2.1+)
+## Issuer and authorization-manifest keys (v2.2)
 
 Production REST and engine startup require:
 

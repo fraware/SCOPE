@@ -190,8 +190,14 @@ def assemble_all_fields(draft: GrantDraft) -> dict[str, Any]:
     for key in REQUIRED_SOURCE_KEYS:
         if not source.get(key):
             raise GrantValidationError(f"Grant draft source missing {key}")
+
     try:
-        require_valid_source_block(source)
+        require_valid_source_block(
+            source,
+            require_action_chain_id=True,
+            require_vsa_binding=bool(source.get("vsa_evidence_bundle_id")),
+            require_artifact_digests=True,
+        )
     except EnvelopeValidationError as exc:
         raise GrantValidationError(str(exc)) from exc
     if source.get("session_id") and not complete.get("session_resolution_artifact"):

@@ -1,0 +1,16 @@
+{
+  "schema_version": "scope-reviewer-reflection-v1",
+  "reflection_id": "SCOPE-REFL-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+  "action_chain_id": "11111111-1111-4111-8111-111111111111",
+  "decision_id": "SCOPE-DEC-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+  "decision_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "reviewer_id": "r1",
+  "reflected_at": "2026-07-24T13:00:00Z",
+  "reflection_body": {
+    "summary": "Outcome matched expectations; would approve again.",
+    "detail": null,
+    "would_decide_differently": false,
+    "lessons": ["Keep envelope narrow."]
+  },
+  "reflection_hash": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+}

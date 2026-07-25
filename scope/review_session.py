@@ -237,6 +237,12 @@ class ReviewSession:
             "status": self.status(),
             "packet_snapshot": self.packet_snapshot,
         }
+        chain_id = self.packet.get("action_chain_id")
+        if chain_id:
+            artifact["action_chain_id"] = chain_id
+        review_mode = self.packet.get("review_mode")
+        if review_mode:
+            artifact["review_mode"] = review_mode
         validate_artifact(artifact, "scope_review_session.schema.json")
         return artifact
 

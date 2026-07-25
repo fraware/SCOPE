@@ -1,0 +1,19 @@
+{
+  "reviewer_id": "reviewer_ds_001",
+  "role": "domain_scientist",
+  "declared_expertise": ["experimental_design"],
+  "independence": {
+    "independence_schema_version": "scope-reviewer-independence-v1",
+    "role": "domain_scientist",
+    "conflict_declaration": {
+      "declared": false,
+      "declared_at": "2026-07-24T20:00:00Z"
+    },
+    "relationship_to_evidence_producer": "same_org",
+    "relationship_to_action_owner": "unknown",
+    "required_expertise": [],
+    "actual_scope_of_review": "Attempted review with wrong role for packet.",
+    "saw_model_recommendations": false,
+    "blinding_condition": "unblinded"
+  }
+}

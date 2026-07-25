@@ -1,0 +1,20 @@
+{
+  "action_chain_id": "58cdb12d-4be6-40d0-a9d2-322fc45520f7",
+  "calibration_refs": {
+    "calibration_label": "ok",
+    "calibration_set_id": "institutional-pilot-as-cal-v1",
+    "label_source": "operator"
+  },
+  "decision_hash": "sha256:585f56d64b5a695ea4da928f031478b27a6cf0c71602ef6516805288e533f192",
+  "decision_id": "SCOPE-DEC-69B3CD189C5B4375B453D60C595332EC",
+  "execution_run_id": "run-as08-pilot-1",
+  "grant_hash": "sha256:15b9d3a6d677892495a0f3c09877f16347292b3f90770c3e32b76cbf419f9335",
+  "grant_id": "SCOPE-GRANT-AC6916A639FC4D4CB64A6A97402D1CF7",
+  "notes": null,
+  "outcome_class": "execution_succeeded",
+  "outcome_hash": "sha256:88b6bef56415edd53005f4ec21dcdea2dd042683293a0fcef8ea38117986c8ab",
+  "outcome_link_id": "SCOPE-OUT-6DD5CD5C35EE43C8B52A182E65898238",
+  "recorded_at": "2026-07-24T23:57:13Z",
+  "schema_version": "scope-outcome-link-v1",
+  "scientific_memory_outcome_id": null
+}

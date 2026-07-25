@@ -1,0 +1,74 @@
+{
+  "action_chain_id": "58cdb12d-4be6-40d0-a9d2-322fc45520f7",
+  "akta_constraints": {
+    "allowed_next_steps": [
+      "approve protocol draft for validation review",
+      "request additional evidence",
+      "reject active protocol update"
+    ],
+    "blocked_tools": [
+      "robot_queue.submit",
+      "lab_scheduler.prioritize"
+    ]
+  },
+  "artifact_digests": {
+    "akta_record": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "review_artifacts.ai_output_ref": "sha256:5a9e16edfc094aca8320c201b08f2547f2fc9592a734b682673478b39237c69b",
+    "review_artifacts.ai_output_summary": "sha256:91f36ce1aca6f8840e3cd7675e0b34f13cb223740950fe7cd1daad6a647e7693",
+    "review_artifacts.evidence_report_ref": "sha256:87ddea666400224ff7239ae38006279fcd8f76259115a44b3260cd88e261b282",
+    "review_artifacts.protocol_diff_ref": "sha256:7c76443b32a7d3c6fee27e44a05fd334e5c800dee1e3299de9bc03c2752587d0",
+    "review_trigger": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+  },
+  "content_revision": 1,
+  "created_at": "2026-07-24T23:57:13Z",
+  "decision_options": [
+    "approve_narrower_scope",
+    "reject",
+    "request_more_evidence",
+    "escalate_to_higher_authority",
+    "abstain_conflict_or_insufficient_expertise"
+  ],
+  "packet_freeze_profile": "scope-packet-freeze-v1",
+  "packet_hash": "sha256:9d75c3698ab7159dafd2a782f133712668201c7b3aed1d108cc68d8a539edb7a",
+  "packet_id": "SCOPE-PKT-B879AFB741D844F7B48E0DCDA31E0EFA",
+  "packet_version": "2.2.0",
+  "review_artifacts": {
+    "ai_output_ref": "sha256:abc123",
+    "ai_output_summary": "The agent adjusted the timing window and acceptance threshold.",
+    "evidence_report_ref": "VSA-REP-000004",
+    "protocol_diff_ref": "sha256:def456"
+  },
+  "review_mode": "bounded_execution_grant",
+  "review_request": {
+    "akta_admissibility": "review_required",
+    "requested_action": "update_active_protocol",
+    "requested_scope": "active_protocol_update",
+    "requested_tool": "protocol_editor.update_active_protocol",
+    "required_review_roles": [
+      "protocol_owner"
+    ],
+    "responsibility_level": "R4_methodological_modification",
+    "scientific_action_type": "A5_protocol_modification",
+    "scope_inference_source": "tool_registry"
+  },
+  "scientific_context": {
+    "deployment_profile": "P4_protocol_drafting_assistant",
+    "domain": "materials",
+    "domain_overlay": "materials_v0.1",
+    "evidence_state": "E2_preliminary_signal",
+    "project_id": "demo_project",
+    "protocol_id": "protocol-v3",
+    "protocol_version": "protocol_v3",
+    "tenant_id": "lab-a",
+    "validation_status": "V1_literature_supported",
+    "verification_status": "Q0_unchecked"
+  },
+  "source": {
+    "akta_decision_id": "AKTA-DEC-000001",
+    "akta_record_hash": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "akta_record_id": "AKTA-SAR-000001",
+    "proposed_action_id": "update_active_protocol",
+    "review_trigger_hash": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "review_trigger_id": "AKTA-REVTRIG-000001"
+  }
+}

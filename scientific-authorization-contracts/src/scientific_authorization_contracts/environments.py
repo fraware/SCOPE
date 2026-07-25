@@ -13,6 +13,7 @@ KNOWN_ENVIRONMENT_FIELDS = frozenset(
     {
         "tenant_id",
         "project_id",
+        "institution_id",
         "deployment_id",
         "domain_overlay",
         "facility_id",

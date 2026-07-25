@@ -1,0 +1,26 @@
+{
+  "obligation_version": "pf-core-v0.5",
+  "grant_id": "SCOPE-GRANT-AS05",
+  "grant_hash": "sha256:abababababababababababababababababababababababababababababababab",
+  "action_chain_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "pf_trace_id": "SCOPE-GRANT-AS05",
+  "pf_trace_hash": "sha256:abababababababababababababababababababababababababababababababab",
+  "obligation_hash": "sha256:abababababababababababababababababababababababababababababababab",
+  "permitted_tools": [
+    "protocol_editor.draft_change"
+  ],
+  "blocked_tools": [
+    "robot_queue.submit"
+  ],
+  "approved_scope": "protocol_draft",
+  "max_responsibility_level": "R4_methodological_modification",
+  "constraints": {
+    "single_use": true,
+    "protocol_version": "protocol_v3",
+    "requires_pf_core_trace": true
+  },
+  "expiration": {
+    "absolute_expiration": "2099-01-01T00:00:00Z"
+  },
+  "verification_mode": "enforce_at_runtime"
+}

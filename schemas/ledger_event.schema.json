@@ -6,11 +6,19 @@
   "properties": {
     "event_id": { "type": "string" },
     "timestamp": { "type": "string" },
-    "event_type": { "type": "string" },
+    "event_type": {
+      "type": "string",
+      "description": "Ledger subtype. Runtime evidence (SCOPE-AS-05): runtime_preflight, runtime_consume (atomic use; legacy alias grant_used), runtime_blocked (legacy aliases runtime_violation / runtime_scope_violation*), revocation_status_observed. Outcome feedback (SCOPE-AS-06): outcome_link, reviewer_reflection (append-only; never mutate decision/grant bytes)."
+    },
     "actor_id": { "type": "string" },
     "packet_id": { "type": "string" },
     "decision_id": { "type": "string" },
     "grant_id": { "type": "string" },
+    "action_chain_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "UUID4 when the event references an action chain"
+    },
     "metadata": { "type": "object" },
     "event_hash": { "type": "string", "pattern": "^sha256:" },
     "previous_event_hash": { "type": "string", "pattern": "^sha256:" }

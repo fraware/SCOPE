@@ -1,0 +1,15 @@
+{
+  "action_chain_id": "58cdb12d-4be6-40d0-a9d2-322fc45520f7",
+  "decision_hash": "sha256:585f56d64b5a695ea4da928f031478b27a6cf0c71602ef6516805288e533f192",
+  "decision_id": "SCOPE-DEC-69B3CD189C5B4375B453D60C595332EC",
+  "reflected_at": "2026-07-24T23:57:13Z",
+  "reflection_body": {
+    "detail": null,
+    "summary": "Bounded grant matched intended draft scope.",
+    "would_decide_differently": false
+  },
+  "reflection_hash": "sha256:c5076fb5e6f68c24fdc47cf139ba0481539093c479526725f55354a25eea5ff4",
+  "reflection_id": "SCOPE-REFL-4E861062FBDE41279054BAB949ECFFE3",
+  "reviewer_id": "r1",
+  "schema_version": "scope-reviewer-reflection-v1"
+}

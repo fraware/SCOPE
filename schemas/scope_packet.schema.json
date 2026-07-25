@@ -17,16 +17,62 @@
   ],
   "properties": {
     "packet_id": { "type": "string" },
-    "packet_version": { "type": "string" },
+    "packet_version": {
+      "type": "string",
+      "description": "SCOPE package version that produced the packet (not a content revision)"
+    },
+    "content_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonic packet content revision; stable packet_id across revisions (ADR-0003)"
+    },
+    "action_chain_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "UUID4 shared across the proposed-action review chain"
+    },
+    "review_mode": {
+      "type": "string",
+      "enum": [
+        "retrospective_simulated",
+        "prospective_blinded_shadow",
+        "read_only_operational",
+        "execution_adjacent_approval",
+        "bounded_execution_grant"
+      ],
+      "description": "Pilot review mode (ADR-0005); unset in production defaults to read_only_operational"
+    },
+    "packet_freeze_profile": {
+      "type": "string",
+      "const": "scope-packet-freeze-v1",
+      "description": "Present on freeze-profile writers; absent on legacy read-only packets"
+    },
+    "supersedes_packet_hash": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "artifact_digests": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+      "description": "Digests of artifacts available to the reviewer at finalize time"
+    },
     "created_at": { "type": "string" },
     "source": {
       "type": "object",
       "required": ["akta_record_id"],
       "properties": {
         "akta_record_id": { "type": "string" },
+        "akta_record_hash": { "type": "string", "pattern": "^sha256:" },
         "akta_decision_id": { "type": "string" },
-        "review_trigger_id": { "type": "string" }
-      }
+        "akta_decision_hash": { "type": "string", "pattern": "^sha256:" },
+        "review_trigger_id": { "type": "string" },
+        "review_trigger_hash": { "type": "string", "pattern": "^sha256:" },
+        "proposed_action_id": { "type": "string" },
+        "proposed_action_hash": { "type": "string", "pattern": "^sha256:" },
+        "vsa_evidence_bundle_id": { "type": "string" },
+        "vsa_evidence_bundle_hash": { "type": "string", "pattern": "^sha256:" }
+      },
+      "additionalProperties": true
     },
     "review_request": {
       "type": "object",

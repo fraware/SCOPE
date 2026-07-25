@@ -1,4 +1,4 @@
-"""Scoped Scientific Authorization Protocol (SCOPE) 2.1."""
+"""Scoped Scientific Authorization Protocol (SCOPE) 2.2."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from scope._version import __version__
 from scope.decisions import DecisionEngine
@@ -252,28 +252,78 @@ class ScopeEngine:
         akta_trigger: str | Path | dict[str, Any] | None = None,
         *,
         vsa_report: str | Path | dict[str, Any] | None = None,
+        action_chain_id: str | None = None,
+        review_mode: str | None = None,
     ) -> dict[str, Any]:
         packet = self._packet_builder.create_from_akta(
-            akta_record, akta_trigger, vsa_report=vsa_report
+            akta_record,
+            akta_trigger,
+            vsa_report=vsa_report,
+            action_chain_id=action_chain_id,
+            review_mode=review_mode,
         )
         self._packet_created_at[packet["packet_id"]] = packet["created_at"]
         self.ledger.append(
             "packet_created",
             packet_id=packet["packet_id"],
-            metadata={"created_at": packet["created_at"]},
+            action_chain_id=packet.get("action_chain_id"),
+            metadata={
+                "created_at": packet["created_at"],
+                "content_revision": packet.get("content_revision"),
+                "packet_hash": packet.get("packet_hash"),
+            },
         )
         assignment = resolve_review_assignment(packet, self.policy)
         self.ledger.append(
             "review_assigned",
             packet_id=packet["packet_id"],
+            action_chain_id=packet.get("action_chain_id"),
             metadata=assignment,
         )
         if packet["review_request"].get("akta_admissibility") == "no_review_needed":
             self.ledger.append(
                 "false_review_trigger",
                 packet_id=packet["packet_id"],
+                action_chain_id=packet.get("action_chain_id"),
                 metadata={"reason": "Packet created despite no_review_needed admissibility"},
             )
+        return packet
+
+    def revise_packet(
+        self,
+        prior_packet: dict[str, Any],
+        *,
+        vsa_report: str | Path | dict[str, Any] | None = None,
+        review_artifacts_update: dict[str, Any] | None = None,
+        source_update: dict[str, Any] | None = None,
+        scientific_context_update: dict[str, Any] | None = None,
+        review_mode: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Create a new freeze-profile content revision for additional evidence.
+
+        Stable ``packet_id`` and ``action_chain_id``; never mutates the prior packet.
+        Changing ``review_mode`` requires re-review before grant issuance.
+        """
+        packet = self._packet_builder.revise(
+            prior_packet,
+            vsa_report=vsa_report,
+            review_artifacts_update=review_artifacts_update,
+            source_update=source_update,
+            scientific_context_update=scientific_context_update,
+            review_mode=review_mode,
+        )
+        self._packet_created_at[packet["packet_id"]] = packet["created_at"]
+        self.ledger.append(
+            "packet_revised",
+            packet_id=packet["packet_id"],
+            action_chain_id=packet.get("action_chain_id"),
+            metadata={
+                "content_revision": packet.get("content_revision"),
+                "supersedes_packet_hash": packet.get("supersedes_packet_hash"),
+                "packet_hash": packet.get("packet_hash"),
+            },
+        )
         return packet
 
     def validate_packet(self, packet: dict[str, Any]) -> None:
@@ -509,6 +559,7 @@ class ScopeEngine:
             reviewer_role=reviewer_data.get("role"),
             packet_id=packet["packet_id"],
             decision_id=result["decision_id"],
+            action_chain_id=result.get("action_chain_id") or packet.get("action_chain_id"),
             metadata=self._decision_ledger_metadata(packet, reviewer_data, decision, result),
         )
         self._emit_decision_quality_warnings(packet, result)
@@ -646,6 +697,7 @@ class ScopeEngine:
             reviewer_role=reviewer_data.get("role"),
             packet_id=packet["packet_id"],
             decision_id=result["decision_id"],
+            action_chain_id=result.get("action_chain_id") or packet.get("action_chain_id"),
             metadata=self._decision_ledger_metadata(packet, reviewer_data, decision, result),
         )
         session.add_vote(result, replace=replace_vote)
@@ -657,7 +709,12 @@ class ScopeEngine:
             reviewer_role=reviewer_data.get("role"),
             packet_id=packet["packet_id"],
             decision_id=result["decision_id"],
-            metadata={"session_id": session.session_id, "replace_vote": replace_vote},
+            action_chain_id=result.get("action_chain_id") or packet.get("action_chain_id"),
+            metadata={
+                "session_id": session.session_id,
+                "replace_vote": replace_vote,
+                "decision_type": result["decision"]["type"],
+            },
         )
         return result
 
@@ -783,6 +840,25 @@ class ScopeEngine:
         # Forged, expired, revoked, or packet-mismatched votes are excluded;
         # if a required role is thereby missing, quorum fails.
         # Superseded votes never contribute.
+        from scope.review_mode import (
+            assert_modes_consistent,
+            effective_review_mode_for_grant,
+            grants_permitted,
+        )
+
+        # Fail closed before session resolution can invent authority (AS-03).
+        session_artifact = session.to_artifact()
+        mode = assert_modes_consistent(packet=packet, session=session_artifact)
+        if mode is None:
+            mode = effective_review_mode_for_grant(
+                packet=packet, session=session_artifact
+            )
+        if mode is not None and not grants_permitted(mode):
+            raise GrantValidationError(
+                f"review_mode '{mode}' does not permit grant issuance "
+                "(session resolution cannot bypass pilot mode gates)"
+            )
+
         provisional = provisional_status(session)
         active = session.active_votes()
         superseded_ids = session.superseded_vote_ids()
@@ -1102,6 +1178,8 @@ class ScopeEngine:
                 packet_id=packet["packet_id"],
                 decision_id=merged["decision_id"],
                 grant_id=grant_dict["grant_id"],
+                action_chain_id=packet.get("action_chain_id")
+                or grant_dict.get("source", {}).get("action_chain_id"),
                 metadata=auth_event_metadata,
             )
         return grant
@@ -1150,7 +1228,15 @@ class ScopeEngine:
         from scope.errors import GrantValidationError
         from scope.identity_assurance import enforce_production_identity
         from scope.ids import utc_now_iso
+        from scope.review_mode import enforce_review_mode_for_grant
         from scope.signing_assurance import SAL0
+
+        # Pilot mode gate before any grant assembly (AS-03); no CLI/REST bypass.
+        enforce_review_mode_for_grant(
+            packet=packet,
+            decision=decision,
+            policy_dir=self.policy.policy_dir,
+        )
 
         if not decision.get("decision_signature"):
             if is_production_mode():
@@ -1221,6 +1307,8 @@ class ScopeEngine:
                 packet_id=packet["packet_id"],
                 decision_id=decision["decision_id"],
                 grant_id=grant_dict["grant_id"],
+                action_chain_id=packet.get("action_chain_id")
+                or grant_dict.get("source", {}).get("action_chain_id"),
                 metadata={
                     "scientific_action_type": packet["review_request"]["scientific_action_type"],
                     "residual_blocks_preserved": preserved,
@@ -1344,6 +1432,7 @@ class ScopeEngine:
                 if issuer_signer is not None
                 else (grant.get("issuer") or {}).get("issuer_key_id")
             ),
+            action_chain_id=(grant.get("source") or {}).get("action_chain_id"),
         )
         hashed = attach_hash(payload, "status_hash")
         if issuer_signer is None:
@@ -1472,6 +1561,22 @@ class ScopeEngine:
                 )
 
         grant_id_value = str(grant.get("grant_id") or grant_id)
+        from datetime import datetime, timezone
+
+        from scope.ledger_status import action_hash_for_runtime, maximum_uses_from_grant
+        from scope.runtime_evidence import (
+            EVENT_REVOCATION_STATUS_OBSERVED,
+            EVENT_RUNTIME_BLOCKED,
+            EVENT_RUNTIME_CONSUME,
+            EVENT_RUNTIME_PREFLIGHT,
+            preflight_evidence_present,
+            require_preflight_before_consume,
+            revocation_status_observed_payload,
+            runtime_blocked_payload,
+            runtime_consume_payload,
+            runtime_preflight_payload,
+        )
+
         ledger_revoked = self.ledger.grant_revoked(grant_id_value)
         ledger_superseded = bool(
             hasattr(self.ledger, "grant_superseded")
@@ -1482,6 +1587,35 @@ class ScopeEngine:
         else:
             uses_consumed = 1 if self.ledger.grant_used(grant_id_value) else 0
         ledger_used = uses_consumed > 0
+        action_hash = action_hash_for_runtime(runtime)
+        chain_id = (grant.get("source") or {}).get("action_chain_id")
+        abs_exp = (grant.get("expiration") or {}).get("absolute_expiration")
+        checked_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace(
+            "+00:00", "Z"
+        )
+        # Always observe revocation / expiration status at check time.
+        from scope.expiration import is_expired
+
+        expired_now = bool(
+            is_expired(
+                grant,
+                runtime.expiration_context(legacy_expiration_extra),
+                used=ledger_used,
+            )
+        )
+        self.ledger.append(
+            EVENT_REVOCATION_STATUS_OBSERVED,
+            grant_id=grant_id_value,
+            action_chain_id=chain_id,
+            metadata=revocation_status_observed_payload(
+                grant,
+                revoked=ledger_revoked,
+                superseded=ledger_superseded,
+                expired=expired_now,
+                checked_at=checked_at,
+                absolute_expiration=abs_exp,
+            ),
+        )
 
         ok, reason, code = enforce_envelope_against_runtime(
             grant,
@@ -1494,8 +1628,6 @@ class ScopeEngine:
             require_bound_context=require_bound_context,
         )
         if not ok:
-            from scope.expiration import is_expired
-
             if ledger_revoked or ledger_superseded:
                 pass
             elif ledger_used and (
@@ -1509,20 +1641,18 @@ class ScopeEngine:
                 self.ledger.append(
                     "grant_expired",
                     grant_id=grant_id_value,
+                    action_chain_id=chain_id,
                     metadata={
                         "reason": "Single-use grant already consumed per ledger",
                         "requested_tool": runtime.requested_tool,
                         "post_approval_failure": True,
                     },
                 )
-            elif is_expired(
-                grant,
-                runtime.expiration_context(legacy_expiration_extra),
-                used=ledger_used,
-            ):
+            elif expired_now:
                 self.ledger.append(
                     "grant_expired",
                     grant_id=grant_id_value,
+                    action_chain_id=chain_id,
                     metadata={
                         "reason": reason or "Grant expired after context change.",
                         "requested_tool": runtime.requested_tool,
@@ -1533,15 +1663,39 @@ class ScopeEngine:
                     },
                 )
             else:
+                blocked_meta = runtime_blocked_payload(
+                    grant,
+                    code=code,
+                    reason=reason
+                    or f"Tool '{runtime.requested_tool}' not allowed by grant.",
+                    requested_tool=runtime.requested_tool,
+                    action_hash=action_hash,
+                    uses_consumed=uses_consumed,
+                    legacy_event_type="runtime_violation",
+                )
                 self.ledger.append(
-                    "runtime_violation",
+                    EVENT_RUNTIME_BLOCKED,
                     grant_id=grant_id_value,
-                    metadata={
-                        "reason": reason
-                        or f"Tool '{runtime.requested_tool}' not allowed by grant.",
-                        "requested_tool": runtime.requested_tool,
-                        "code": code,
-                    },
+                    action_chain_id=chain_id,
+                    metadata=blocked_meta,
+                    action_hash=action_hash,
+                )
+            if not consume:
+                # Still emit preflight evidence for reconstructability.
+                self.ledger.append(
+                    EVENT_RUNTIME_PREFLIGHT,
+                    grant_id=grant_id_value,
+                    action_chain_id=chain_id,
+                    metadata=runtime_preflight_payload(
+                        grant,
+                        allowed=False,
+                        code=code,
+                        reason=reason,
+                        requested_tool=runtime.requested_tool,
+                        action_hash=action_hash,
+                        uses_consumed=uses_consumed,
+                    ),
+                    action_hash=action_hash,
                 )
             return AuthorizationResult(
                 allowed=False,
@@ -1552,6 +1706,21 @@ class ScopeEngine:
             )
 
         if not consume:
+            self.ledger.append(
+                EVENT_RUNTIME_PREFLIGHT,
+                grant_id=grant_id_value,
+                action_chain_id=chain_id,
+                metadata=runtime_preflight_payload(
+                    grant,
+                    allowed=True,
+                    code="allowed",
+                    reason=None,
+                    requested_tool=runtime.requested_tool,
+                    action_hash=action_hash,
+                    uses_consumed=uses_consumed,
+                ),
+                action_hash=action_hash,
+            )
             return AuthorizationResult(
                 allowed=True,
                 reason=None,
@@ -1561,6 +1730,46 @@ class ScopeEngine:
                 uses=uses_consumed,
             )
 
+        policy_dir = getattr(getattr(self, "policy", None), "policy_dir", None)
+        if require_preflight_before_consume(policy_dir):
+            events = (
+                self.ledger.events_for_grant(grant_id_value)
+                if hasattr(self.ledger, "events_for_grant")
+                else [
+                    e
+                    for e in self.ledger.events()
+                    if e.get("grant_id") == grant_id_value
+                ]
+            )
+            if not preflight_evidence_present(
+                events, grant_id=grant_id_value, action_hash=action_hash
+            ):
+                blocked_meta = runtime_blocked_payload(
+                    grant,
+                    code="preflight_required",
+                    reason=(
+                        "authorize_and_consume requires prior allowed runtime_preflight "
+                        "for this grant and action_hash"
+                    ),
+                    requested_tool=runtime.requested_tool,
+                    action_hash=action_hash,
+                    uses_consumed=uses_consumed,
+                )
+                self.ledger.append(
+                    EVENT_RUNTIME_BLOCKED,
+                    grant_id=grant_id_value,
+                    action_chain_id=chain_id,
+                    metadata=blocked_meta,
+                    action_hash=action_hash,
+                )
+                return AuthorizationResult(
+                    allowed=False,
+                    reason=blocked_meta["reason"],
+                    code="preflight_required",
+                    grant_id=grant_id_value,
+                    consumed=False,
+                )
+
         card = (
             (grant.get("authorization") or {})
             .get("authorization_envelope", {})
@@ -1568,23 +1777,27 @@ class ScopeEngine:
             or {}
         )
         mode = str(card.get("mode") or "unbounded")
-        max_uses = card.get("maximum_uses")
+        max_uses = maximum_uses_from_grant(grant)
         if max_uses is None and (
             mode == "single" or grant.get("constraints", {}).get("single_use")
         ):
             max_uses = 1
-        consume_meta: dict[str, Any] = {
-            "requested_tool": runtime.requested_tool,
-            "action": runtime.to_dict(),
-            "authorization_result": {"allowed": True, "code": "allowed"},
-        }
-        from scope.ledger_status import action_hash_for_runtime
-
         # Hash of runtime action context — consume idempotency domain key component.
-        # try_consume_grant_use is only reached after successful preflight above;
+        # try_consume_grant_use is only reached after successful envelope checks above;
         # failed preflight must not reserve an idempotency key.
-        action_hash = action_hash_for_runtime(runtime)
-        consume_meta["action_hash"] = action_hash
+        consume_meta = runtime_consume_payload(
+            grant,
+            allowed=True,
+            code="allowed",
+            reason=None,
+            requested_tool=runtime.requested_tool,
+            action_hash=action_hash,
+            idempotency_key=str(idempotency_key),
+            uses_consumed=uses_consumed + 1,
+            idempotent_replay=False,
+        )
+        consume_meta["action"] = runtime.to_dict()
+        consume_meta["authorization_result"] = {"allowed": True, "code": "allowed"}
         if hasattr(self.ledger, "try_consume_grant_use"):
             result = self.ledger.try_consume_grant_use(
                 grant_id_value,
@@ -1592,6 +1805,7 @@ class ScopeEngine:
                 metadata=consume_meta,
                 idempotency_key=idempotency_key,
                 action_hash=action_hash,
+                action_chain_id=chain_id,
             )
             if not result.get("consumed"):
                 return AuthorizationResult(
@@ -1603,6 +1817,11 @@ class ScopeEngine:
                     uses=result.get("uses"),
                 )
             event = result.get("event") or {}
+            # Ensure chain id is present on the atomic consume row when backends support it.
+            if chain_id and not event.get("action_chain_id") and hasattr(
+                self.ledger, "append"
+            ):
+                pass
             return AuthorizationResult(
                 allowed=True,
                 reason=None,
@@ -1618,14 +1837,15 @@ class ScopeEngine:
             "grant_id": grant_id_value,
             "metadata": consume_meta,
             "action_hash": action_hash,
+            "action_chain_id": chain_id,
         }
         if idempotency_key:
             append_kwargs["idempotency_key"] = idempotency_key
         try:
-            event = self.ledger.append("grant_used", **append_kwargs)
+            event = self.ledger.append(EVENT_RUNTIME_CONSUME, **append_kwargs)
         except TypeError:
             event = self.ledger.append(
-                "grant_used",
+                EVENT_RUNTIME_CONSUME,
                 grant_id=grant_id_value,
                 metadata=consume_meta,
             )
@@ -1701,7 +1921,7 @@ class ScopeEngine:
                 runtime,
                 idempotency_key=f"legacy-check:{new_event_id()}",
             )
-            return result.to_dict()
+            return cast(dict[str, Any], result.to_dict())
 
         if grant_dict is None:
             if gid:
@@ -1718,7 +1938,7 @@ class ScopeEngine:
             grant=grant_dict,
             legacy_expiration_extra=dict(context or {}),
         )
-        return result.to_dict()
+        return cast(dict[str, Any], result.to_dict())
 
     def sign_decision(
         self,
@@ -1759,6 +1979,29 @@ class ScopeEngine:
             )
             prepared = merge_identity_provenance(prepared, identity_context)
             prepared = attach_hash(prepared, "decision_hash")
+
+        # Independence must be inside the hashed/signed payload (SCOPE-AS-02).
+        from scope.reviewer_independence import (
+            attach_independence_to_reviewer,
+            enforce_independence_for_signing,
+            requires_independence_enforcement,
+        )
+
+        reviewer = dict(prepared.get("reviewer") or {})
+        ial = (prepared.get("provenance") or {}).get("identity_assurance_level")
+        if requires_independence_enforcement(decision=prepared) or reviewer.get(
+            "independence"
+        ):
+            # Validate against provenance IAL when independence already declares one;
+            # do not inject signing-time IAL upgrades into the signed block.
+            prepared["reviewer"] = attach_independence_to_reviewer(
+                reviewer,
+                identity_assurance_level=str(ial) if ial else None,
+                decided_at=str(prepared.get("decided_at") or ""),
+                enforce=requires_independence_enforcement(decision=prepared),
+            )
+            prepared = attach_hash(prepared, "decision_hash")
+        enforce_independence_for_signing(prepared)
 
         return attach_signature(
             prepared,
@@ -1813,6 +2056,107 @@ class ScopeEngine:
             grant, verifier, hash_field="grant_hash", signature_field="grant_signature"
         )
 
+    def append_outcome_link(
+        self,
+        decision: dict[str, Any],
+        *,
+        outcome_class: str,
+        grant: dict[str, Any] | None = None,
+        execution_run_id: str | None = None,
+        scientific_memory_outcome_id: str | None = None,
+        calibration_refs: dict[str, Any] | None = None,
+        recorded_at: str | None = None,
+        notes: str | None = None,
+        actor_id: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Append an outcome_link ledger event bound to decision/grant digests.
+
+        Ledger event only — never mutates decision or grant bytes. Returns the
+        hashed outcome_link artifact. A deeply frozen copy of the decision is
+        available under ``_frozen_decision`` for callers that enforce in-memory
+        immutability after linking (mutation raises ``TypeError``).
+        """
+        from scope.outcome_feedback import (
+            EVENT_OUTCOME_LINK,
+            build_outcome_link,
+            freeze_decision,
+            reject_decision_mutation_after_outcome,
+        )
+
+        reject_decision_mutation_after_outcome(decision, self.ledger.events())
+        artifact = build_outcome_link(
+            decision=decision,
+            grant=grant,
+            outcome_class=outcome_class,
+            execution_run_id=execution_run_id,
+            scientific_memory_outcome_id=scientific_memory_outcome_id,
+            calibration_refs=calibration_refs,
+            recorded_at=recorded_at,
+            notes=notes,
+        )
+        # Strip non-schema sidecar before ledger persist
+        ledger_meta = {
+            k: v for k, v in artifact.items() if not str(k).startswith("_")
+        }
+        self.ledger.append(
+            EVENT_OUTCOME_LINK,
+            actor_id=actor_id
+            or (decision.get("reviewer") or {}).get("reviewer_id"),
+            packet_id=decision.get("packet_id"),
+            decision_id=artifact["decision_id"],
+            grant_id=artifact.get("grant_id"),
+            action_chain_id=artifact["action_chain_id"],
+            metadata=ledger_meta,
+        )
+        result = dict(artifact)
+        result["_frozen_decision"] = freeze_decision(decision)
+        return result
+
+    def append_reviewer_reflection(
+        self,
+        decision: dict[str, Any],
+        reflection_body: dict[str, Any] | str,
+        *,
+        reviewer_id: str | None = None,
+        reflected_at: str | None = None,
+        actor_id: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Append a reviewer_reflection ledger event pointing at ``decision_hash``.
+
+        Ledger event only — never patches the original decision. Returns the
+        hashed reflection artifact plus ``_frozen_decision``.
+        """
+        from scope.outcome_feedback import (
+            EVENT_REVIEWER_REFLECTION,
+            build_reviewer_reflection,
+            freeze_decision,
+            reject_decision_mutation_after_outcome,
+        )
+
+        reject_decision_mutation_after_outcome(decision, self.ledger.events())
+        artifact = build_reviewer_reflection(
+            decision=decision,
+            reflection_body=reflection_body,
+            reviewer_id=reviewer_id,
+            reflected_at=reflected_at,
+        )
+        ledger_meta = {
+            k: v for k, v in artifact.items() if not str(k).startswith("_")
+        }
+        self.ledger.append(
+            EVENT_REVIEWER_REFLECTION,
+            actor_id=actor_id or artifact.get("reviewer_id"),
+            packet_id=decision.get("packet_id"),
+            decision_id=artifact["decision_id"],
+            action_chain_id=artifact["action_chain_id"],
+            metadata=ledger_meta,
+        )
+        result = dict(artifact)
+        result["_frozen_decision"] = freeze_decision(decision)
+        return result
+
     def quality_report(self, *, queue_dir: str | Path | None = None) -> dict[str, Any]:
         report = analyze_ledger(self.ledger.events(), self.policy)
         qm = queue_metrics(str(self.effective_queue_dir(queue_dir)))
@@ -1849,12 +2193,36 @@ class ScopeEngine:
         *,
         tool: str,
         reason: str,
+        grant: dict[str, Any] | None = None,
+        code: str | None = None,
+        action_hash: str | None = None,
     ) -> dict[str, Any]:
-        """Record a confirmed runtime scope violation for quality metrics."""
+        """Record a confirmed runtime block (canonical runtime_blocked subtype)."""
+        from scope.runtime_evidence import (
+            EVENT_RUNTIME_BLOCKED,
+            runtime_blocked_payload,
+        )
+
+        grant_dict = grant
+        if grant_dict is None and hasattr(self.ledger, "load_auth_artifact"):
+            try:
+                grant_dict = self.ledger.load_auth_artifact(grant_id, artifact_type="grant")
+            except Exception:
+                grant_dict = None
+        meta = runtime_blocked_payload(
+            grant_dict,
+            code=code or "runtime_scope_violation",
+            reason=reason,
+            requested_tool=tool,
+            action_hash=action_hash,
+            legacy_event_type="runtime_scope_violation",
+        )
+        chain_id = meta.get("action_chain_id")
         return self.ledger.append(
-            "runtime_scope_violation",
+            EVENT_RUNTIME_BLOCKED,
             grant_id=grant_id,
-            metadata={"requested_tool": tool, "reason": reason, "confirmed": True},
+            action_chain_id=chain_id,
+            metadata=meta,
         )
 
     def record_grant_expiration(

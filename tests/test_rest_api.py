@@ -397,7 +397,7 @@ def test_quality_endpoint(client):
     resp = client.get("/v0/quality")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["report_version"] in ("0.8", "1.0", "2.0")
+    assert body["report_version"] in ("0.8", "1.0", "2.0", "3.0")
     assert "metrics" in body
     assert "warnings" in body
 

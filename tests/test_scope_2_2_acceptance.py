@@ -75,6 +75,7 @@ def _scenario_envelope() -> AuthorizationEnvelope:
             "environment": {
                 "tenant_id": TENANT_ID,
                 "project_id": PROJECT_ID,
+                "institution_id": "demo-institution",
                 "domain_overlay": "materials_v0.1",
             },
             "responsibility_ceiling": CEILING,
@@ -83,7 +84,7 @@ def _scenario_envelope() -> AuthorizationEnvelope:
                 "requires_pf_core_trace": True,
             },
             "expiration": {
-                "absolute_expiration": None,
+                "absolute_expiration": "2099-01-01T00:00:00Z",
                 "expires_after": [
                     "protocol_version_change",
                     "policy_version_change",
@@ -242,6 +243,7 @@ def _action(
         environment={
             "tenant_id": tenant_id,
             "project_id": project_id,
+            "institution_id": "demo-institution",
             "domain_overlay": "materials_v0.1",
         },
         responsibility_level=CEILING,

@@ -1,0 +1,67 @@
+{
+  "akta_review_contract_version": "scope-akta-review-v1.0",
+  "artifacts": [
+    {
+      "path": "scope_review_packet.json",
+      "schema": "scope_packet.schema.json"
+    },
+    {
+      "path": "scope_decision.json",
+      "schema": "scope_decision.schema.json"
+    },
+    {
+      "path": "scope_grant.json",
+      "schema": "scope_grant.schema.json"
+    },
+    {
+      "path": "summary.json",
+      "schema": "scope_akta_review_summary.schema.json"
+    },
+    {
+      "path": "pf_obligation.json",
+      "schema": "pf_scope_obligation.schema.json"
+    },
+    {
+      "path": "release_manifest.json",
+      "schema": "pcs_scope_artifact.schema.json"
+    },
+    {
+      "path": "outcome_link.json",
+      "schema": "scope_outcome_link.schema.json"
+    },
+    {
+      "path": "reviewer_reflection.json",
+      "schema": "scope_reviewer_reflection.schema.json"
+    },
+    {
+      "path": "scope_events.jsonl"
+    },
+    {
+      "path": "akta_record.json"
+    },
+    {
+      "path": "review_trigger.json"
+    },
+    {
+      "path": "acceptance_mapping.json"
+    }
+  ],
+  "external_not_in_fixture": [
+    "live_idp",
+    "live_worm_object_lock",
+    "live_remote_ledger"
+  ],
+  "policy_version": "scope-core-v1.0",
+  "release_profile": "institutional_pilot_as08",
+  "review_mode": "bounded_execution_grant",
+  "scenario": "institutional_pilot_as",
+  "scope_version": "2.2.0",
+  "stack": [
+    "packet_freeze",
+    "independence",
+    "mode_5_grant",
+    "preflight_consume",
+    "pf_pcs",
+    "outcome_link"
+  ]
+}

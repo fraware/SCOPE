@@ -1,0 +1,45 @@
+{
+  "action_chain_id": "58cdb12d-4be6-40d0-a9d2-322fc45520f7",
+  "action_chain_refs": {
+    "action_chain_id": "58cdb12d-4be6-40d0-a9d2-322fc45520f7",
+    "decision_hash": "sha256:585f56d64b5a695ea4da928f031478b27a6cf0c71602ef6516805288e533f192",
+    "decision_id": "SCOPE-DEC-69B3CD189C5B4375B453D60C595332EC",
+    "grant_hash": "sha256:15b9d3a6d677892495a0f3c09877f16347292b3f90770c3e32b76cbf419f9335",
+    "grant_id": "SCOPE-GRANT-AC6916A639FC4D4CB64A6A97402D1CF7",
+    "packet_hash": "sha256:9d75c3698ab7159dafd2a782f133712668201c7b3aed1d108cc68d8a539edb7a",
+    "packet_id": "SCOPE-PKT-B879AFB741D844F7B48E0DCDA31E0EFA"
+  },
+  "artifacts": [
+    "scope_packet.json",
+    "scope_decision.json",
+    "scope_grant.json",
+    "pf_obligation.json"
+  ],
+  "decision_signature": "caoUFu3p1a76vyB6acaD0KPx5HqB2fm1dQK+P3y+3bHb7O69R3qcXJYlpTo5G6otC6pVy80JV/JJ8un796reDg==",
+  "grant_signature": "o6HymgGYcmFbWKJDttOYyiwEduxEmVz67ASeOtfuQ9Xuwq1Xy1zxJLBteFyPM0WAKmSmKbaB6iTDGHyaM8/0AA==",
+  "hashes": {
+    "pf_obligation.json": "sha256:3126457dac19bceb1c160df2b8b7ebf89f366acdddd5a25e8a0c1fce36a00f48",
+    "scope_decision.json": "sha256:585f56d64b5a695ea4da928f031478b27a6cf0c71602ef6516805288e533f192",
+    "scope_grant.json": "sha256:15b9d3a6d677892495a0f3c09877f16347292b3f90770c3e32b76cbf419f9335",
+    "scope_packet.json": "sha256:9d75c3698ab7159dafd2a782f133712668201c7b3aed1d108cc68d8a539edb7a"
+  },
+  "manifest_hash": "sha256:35ff6962d4588fc3091b29a2c2f83435711343accd428a9ed26437bcd256f721",
+  "manifest_version": "pcs-v0.5",
+  "pcs_release_hash": "sha256:35ff6962d4588fc3091b29a2c2f83435711343accd428a9ed26437bcd256f721",
+  "pcs_release_id": "SCOPE-GRANT-AC6916A639FC4D4CB64A6A97402D1CF7",
+  "pf_trace_ref": {
+    "pf_trace_hash": "sha256:8f2b9b2fbe3666e17656726067f80812b7e7f02fe22a51278faacf17aae5cc2b",
+    "pf_trace_id": "SCOPE-GRANT-AC6916A639FC4D4CB64A6A97402D1CF7"
+  },
+  "reviewer_public_key_ref": "sha256:feea3a0b74927afa9286237e5da1e13e3538f9eb8f9515790e81555a0ec3d6f3",
+  "scope_trust_root_hash": "sha256:e388e86224b2df4f96d118a1f1d7011f599e65eac222fdbd252e43344d69057c",
+  "signature_algorithm": "ed25519",
+  "signed_payload_hash": "sha256:585f56d64b5a695ea4da928f031478b27a6cf0c71602ef6516805288e533f192",
+  "source": {
+    "action_chain_id": "58cdb12d-4be6-40d0-a9d2-322fc45520f7",
+    "akta_record_id": "AKTA-SAR-000001",
+    "decision_id": "SCOPE-DEC-69B3CD189C5B4375B453D60C595332EC",
+    "grant_id": "SCOPE-GRANT-AC6916A639FC4D4CB64A6A97402D1CF7",
+    "packet_id": "SCOPE-PKT-B879AFB741D844F7B48E0DCDA31E0EFA"
+  }
+}

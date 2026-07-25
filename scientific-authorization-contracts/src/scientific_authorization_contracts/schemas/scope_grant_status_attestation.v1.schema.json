@@ -22,6 +22,11 @@
     },
     "grant_id": { "type": "string", "minLength": 1 },
     "grant_hash": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+    "action_chain_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "UUID4 action chain when present on the bound grant source"
+    },
     "status": {
       "type": "string",
       "enum": [

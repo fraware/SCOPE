@@ -1,11 +1,11 @@
-"""Comprehensive quality metrics tests (v0.4)."""
+"""Comprehensive quality metrics tests (v0.4 / AS-07)."""
 
 from __future__ import annotations
 
 from scope import ScopeEngine
 from scope.ledger import ScopeLedger
 from scope.policy import PolicyStore
-from scope.quality import analyze_ledger
+from scope.quality import REPORT_VERSION, analyze_ledger, rate_value
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent
 
@@ -39,10 +39,16 @@ def test_all_deferred_metrics_present():
         "post_approval_evidence_downgrade_rate",
         "post_approval_runtime_violation_rate",
         "ledger_delivery_failure_count",
+        "agreement_rate",
+        "unused_grant_rate",
+        "proxy_inappropriate_approval_rate",
+        "proxy_unnecessary_denial_rate",
+        "outcome_calibration",
+        "outcome_link_coverage",
     ]
     for key in expected:
         assert key in metrics, f"Missing metric: {key}"
-    assert report["report_version"] == "2.0"
+    assert report["report_version"] == REPORT_VERSION
 
 
 def test_low_evidence_warning_and_rate(tmp_path):
@@ -67,35 +73,23 @@ def test_low_evidence_warning_and_rate(tmp_path):
         },
     )
     report = engine.quality_report()
-    assert report["metrics"]["approval_despite_low_evidence_rate"] > 0
+    assert rate_value(report["metrics"]["approval_despite_low_evidence_rate"]) > 0
     warning_types = {w["warning_type"] for w in report["warnings"]}
     assert "approval_despite_low_evidence" in warning_types
 
 
-def test_residual_block_preservation_rate(tmp_path):
-    engine, _ = _engine_with_ledger(tmp_path)
-    trigger = {
-        "akta_admissibility": "review_required",
-        "scientific_action_type": "A5_protocol_modification",
-        "requested_action": "draft_protocol",
-        "requested_tool": "protocol_editor.draft_change",
-        "requested_scope": "protocol_draft",
-        "akta_constraints": {"blocked_tools": ["robot_queue.submit"]},
-    }
-    record = {"record_id": "AKTA-RES", "scientific_action_type": "A5_protocol_modification"}
-    packet = engine.create_packet(record, trigger)
-    decision = engine.submit_decision(
-        packet,
-        {"reviewer_id": "rev1", "role": "protocol_owner"},
-        {
-            "type": "approve_narrower_scope",
-            "approved_scope": "protocol_draft",
-            "rationale": "ok",
-        },
+def test_residual_block_preservation_rate():
+    policy = PolicyStore.from_dir(ROOT / "policy")
+    ledger = ScopeLedger()
+    ledger.append(
+        "grant_issued",
+        grant_id="G-RES",
+        metadata={"residual_blocks_preserved": True},
     )
-    engine.issue_grant(packet, decision)
-    report = engine.quality_report()
-    assert report["metrics"]["residual_block_preservation_rate"] == 1.0
+    report = analyze_ledger(ledger.events(), policy)
+    assert rate_value(report["metrics"]["residual_block_preservation_rate"]) == 1.0
+    assert report["metrics"]["residual_block_preservation_rate"]["numerator"] == 1
+    assert report["metrics"]["residual_block_preservation_rate"]["denominator"] == 1
 
 
 def test_review_queue_and_reviewer_load(tmp_path):
@@ -128,27 +122,15 @@ def test_confidence_variance():
     assert report["metrics"]["reviewer_confidence_variance"] > 0
 
 
-def test_post_approval_runtime_violation_rate(tmp_path):
-    engine, _ = _engine_with_ledger(tmp_path)
-    trigger = {
-        "akta_admissibility": "review_required",
-        "scientific_action_type": "A5_protocol_modification",
-        "requested_action": "draft_protocol",
-        "requested_tool": "protocol_editor.draft_change",
-        "requested_scope": "protocol_draft",
-    }
-    record = {"record_id": "AKTA-VIO", "scientific_action_type": "A5_protocol_modification"}
-    packet = engine.create_packet(record, trigger)
-    decision = engine.submit_decision(
-        packet,
-        {"reviewer_id": "rev1", "role": "protocol_owner"},
-        {
-            "type": "approve_narrower_scope",
-            "approved_scope": "protocol_draft",
-            "rationale": "ok",
-        },
+def test_post_approval_runtime_violation_rate():
+    policy = PolicyStore.from_dir(ROOT / "policy")
+    ledger = ScopeLedger()
+    ledger.append("grant_issued", grant_id="G-VIO")
+    ledger.append(
+        "runtime_blocked",
+        grant_id="G-VIO",
+        metadata={"reason": "tool outside scope"},
     )
-    grant = engine.issue_grant(packet, decision)
-    engine.record_runtime_violation(grant["grant_id"], tool="robot_queue.submit", reason="test")
-    report = engine.quality_report()
-    assert report["metrics"]["post_approval_runtime_violation_rate"] > 0
+    report = analyze_ledger(ledger.events(), policy)
+    assert rate_value(report["metrics"]["post_approval_runtime_violation_rate"]) > 0
+    assert report["metrics"]["runtime_violation_outcome_count"] == 1

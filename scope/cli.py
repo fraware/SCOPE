@@ -69,6 +69,20 @@ def packet_group() -> None:
 )
 @click.option("--out", required=True, type=click.Path())
 @click.option("--policy", default="policy/", type=click.Path(exists=True))
+@click.option(
+    "--review-mode",
+    default=None,
+    type=click.Choice(
+        [
+            "retrospective_simulated",
+            "prospective_blinded_shadow",
+            "read_only_operational",
+            "execution_adjacent_approval",
+            "bounded_execution_grant",
+        ]
+    ),
+    help="Pilot review mode (ADR-0005). Production unset defaults to read_only_operational.",
+)
 def packet_create(
     akta_record: str | None,
     akta_trigger: str | None,
@@ -76,6 +90,7 @@ def packet_create(
     vsa_url: str | None,
     out: str,
     policy: str,
+    review_mode: str | None,
 ) -> None:
     if not akta_record and not akta_trigger:
         raise click.UsageError("At least one of --akta-record or --akta-trigger is required")
@@ -87,7 +102,9 @@ def packet_create(
         vsa = fetch_vsa_report_from_file_or_url(vsa_url)
     elif vsa_report:
         vsa = _load_json(vsa_report)
-    pkt = engine.create_packet(akta_record, akta_trigger, vsa_report=vsa)
+    pkt = engine.create_packet(
+        akta_record, akta_trigger, vsa_report=vsa, review_mode=review_mode
+    )
     _write_json(out, pkt)
     click.echo(f"Created packet {pkt['packet_id']} -> {out}")
 
@@ -426,6 +443,20 @@ def akta_group() -> None:
 )
 @click.option("--policy", default="policy/", type=click.Path(exists=True))
 @click.option("--ledger", type=click.Path(), default=None)
+@click.option(
+    "--review-mode",
+    default=None,
+    type=click.Choice(
+        [
+            "retrospective_simulated",
+            "prospective_blinded_shadow",
+            "read_only_operational",
+            "execution_adjacent_approval",
+            "bounded_execution_grant",
+        ]
+    ),
+    help="Pilot review mode (ADR-0005). Production unset defaults to read_only_operational.",
+)
 def akta_review(
     akta_trigger: str,
     akta_record: str,
@@ -443,6 +474,7 @@ def akta_review(
     votes: str | None,
     policy: str,
     ledger: str | None,
+    review_mode: str | None,
 ) -> None:
     """Run AKTA review: packet, decision, grant, and summary in one step."""
     from scope.akta_review import run_akta_review
@@ -464,6 +496,7 @@ def akta_review(
         session_mode=session,
         session_complete=session_complete,
         votes=votes,
+        review_mode=review_mode,
     )
     if summary.get("status") == "session_required":
         click.echo(

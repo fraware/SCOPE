@@ -18,6 +18,7 @@ from scope.ledger_sinks import (
     is_high_risk_ledger_event,
 )
 from scope.ledger_status import build_grant_status, resolve_consume_idempotency
+from scope.runtime_event_types import EVENT_RUNTIME_CONSUME, is_grant_use_event
 
 
 def _utc_now() -> str:
@@ -86,6 +87,7 @@ class ScopeLedger:
         packet_id: str | None = None,
         decision_id: str | None = None,
         grant_id: str | None = None,
+        action_chain_id: str | None = None,
         metadata: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
         action_hash: str | None = None,
@@ -97,7 +99,7 @@ class ScopeLedger:
                     if event.get("idempotency_key") != idempotency_key:
                         continue
                     # Consume domain is grant-scoped; other events stay tenant-key keyed.
-                    if event_type == "grant_used" or event.get("event_type") == "grant_used":
+                    if is_grant_use_event(event_type) or is_grant_use_event(event):
                         if event.get("grant_id") != grant_id:
                             continue
                     return event
@@ -108,6 +110,7 @@ class ScopeLedger:
                 packet_id=packet_id,
                 decision_id=decision_id,
                 grant_id=grant_id,
+                action_chain_id=action_chain_id,
                 metadata=metadata,
                 idempotency_key=idempotency_key,
                 action_hash=action_hash,
@@ -122,6 +125,7 @@ class ScopeLedger:
         packet_id: str | None = None,
         decision_id: str | None = None,
         grant_id: str | None = None,
+        action_chain_id: str | None = None,
         metadata: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
         action_hash: str | None = None,
@@ -143,6 +147,8 @@ class ScopeLedger:
             event["decision_id"] = decision_id
         if grant_id:
             event["grant_id"] = grant_id
+        if action_chain_id:
+            event["action_chain_id"] = action_chain_id
         meta = dict(metadata or {})
         if action_hash:
             event["action_hash"] = action_hash
@@ -178,9 +184,7 @@ class ScopeLedger:
         return [e for e in self._events if e.get("grant_id") == grant_id]
 
     def grant_use_count(self, grant_id: str) -> int:
-        return sum(
-            1 for e in self.events_for_grant(grant_id) if e.get("event_type") == "grant_used"
-        )
+        return sum(1 for e in self.events_for_grant(grant_id) if is_grant_use_event(e))
 
     def try_consume_grant_use(
         self,
@@ -191,6 +195,7 @@ class ScopeLedger:
         actor_id: str | None = None,
         idempotency_key: str | None = None,
         action_hash: str | None = None,
+        action_chain_id: str | None = None,
         **_kwargs: Any,
     ) -> dict[str, Any]:
         """Atomically consume one use under an in-process lock (JSONL reference)."""
@@ -199,7 +204,7 @@ class ScopeLedger:
                 existing = None
                 for event in self._events:
                     if (
-                        event.get("event_type") == "grant_used"
+                        is_grant_use_event(event)
                         and event.get("grant_id") == grant_id
                         and event.get("idempotency_key") == idempotency_key
                     ):
@@ -235,12 +240,13 @@ class ScopeLedger:
                     "reason": "Grant cardinality exhausted",
                 }
             event = self._append_unlocked(
-                "grant_used",
+                EVENT_RUNTIME_CONSUME,
                 grant_id=grant_id,
                 metadata=metadata,
                 actor_id=actor_id,
                 idempotency_key=idempotency_key,
                 action_hash=action_hash,
+                action_chain_id=action_chain_id,
             )
             return {
                 "consumed": True,
@@ -250,8 +256,8 @@ class ScopeLedger:
             }
 
     def grant_used(self, grant_id: str) -> bool:
-        """Return True if ledger records prior grant_used for this grant."""
-        return any(e.get("event_type") == "grant_used" for e in self.events_for_grant(grant_id))
+        """Return True if ledger records a prior grant use for this grant."""
+        return any(is_grant_use_event(e) for e in self.events_for_grant(grant_id))
 
     def grant_revoked(self, grant_id: str) -> bool:
         return any(

@@ -535,6 +535,10 @@ LIFECYCLE_OUTBOX_EVENTS = frozenset(
     {
         "grant_issued",
         "grant_used",
+        "runtime_consume",
+        "runtime_preflight",
+        "runtime_blocked",
+        "revocation_status_observed",
         "grant_revoked",
         "grant_expired",
         "grant_superseded",

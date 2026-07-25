@@ -17,6 +17,6 @@ def test_record_runtime_violation_metric() -> None:
             tool="robot.submit",
             reason="Out of scope tool invocation",
         )
-        assert event["event_type"] == "runtime_scope_violation"
+        assert event["event_type"] == "runtime_blocked"
         report = engine.quality_report()
         assert report["metrics"]["runtime_violation_outcome_count"] >= 1

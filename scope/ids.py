@@ -16,6 +16,11 @@ def new_uuid() -> str:
     return uuid.uuid4().hex.upper()
 
 
+def new_action_chain_id() -> str:
+    """Return a canonical UUID4 string for the proposed-action lifecycle."""
+    return str(uuid.uuid4())
+
+
 def new_artifact_id(prefix: str) -> str:
     """
     Globally unique artifact ID.

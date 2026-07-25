@@ -1,0 +1,7 @@
+# SCOPE runtime evidence policy (SCOPE-AS-05)
+#
+# When require_preflight_before_consume is true, authorize_and_consume fails
+# closed unless a prior allowed runtime_preflight ledger event exists for the
+# same grant_id + action_hash. Default false preserves legacy callers.
+version: scope-runtime-evidence-policy-v1
+require_preflight_before_consume: false

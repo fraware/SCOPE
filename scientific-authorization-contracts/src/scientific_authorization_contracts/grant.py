@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any, Mapping, NewType
 
 from scientific_authorization_contracts.errors import EnvelopeValidationError
@@ -51,10 +52,42 @@ def _require_hash(source: dict[str, Any], key: str, errors: list[str]) -> None:
         errors.append(f"source.{key} must be sha256: + 64 hex chars")
 
 
+def _is_uuid4(value: Any) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        parsed = uuid.UUID(value)
+    except (ValueError, AttributeError, TypeError):
+        return False
+    return parsed.version == 4
+
+
+def _validate_artifact_digests(source: dict[str, Any], errors: list[str]) -> None:
+    digests = source.get("artifact_digests")
+    if not isinstance(digests, dict) or not digests:
+        errors.append("source.artifact_digests required (non-empty object)")
+        return
+    for key, value in digests.items():
+        if not isinstance(key, str) or not key.strip():
+            errors.append("source.artifact_digests keys must be non-empty strings")
+            break
+        if not isinstance(value, str) or not value.startswith(SOURCE_HASH_PATTERN_PREFIX):
+            errors.append(f"source.artifact_digests.{key} must be a sha256:... digest")
+            break
+        if len(value) != len(SOURCE_HASH_PATTERN_PREFIX) + 64:
+            errors.append(
+                f"source.artifact_digests.{key} must be sha256: + 64 hex chars"
+            )
+            break
+
+
 def validate_source_block(
     source: dict[str, Any] | None,
     *,
     require_session: bool | None = None,
+    require_action_chain_id: bool = False,
+    require_vsa_binding: bool = False,
+    require_artifact_digests: bool = False,
 ) -> list[str]:
     """
     Validate grant ``source`` hash bindings.
@@ -62,6 +95,13 @@ def validate_source_block(
     Always requires AKTA record / trigger / packet / decision id+hash pairs.
     When ``session_id`` is present (or ``require_session``), also requires session
     resolution id/hash and contributing decision id/hash lists.
+
+    ``action_chain_id`` is optional for legacy grants; when present it must be UUID4.
+    Production / freeze-profile writers pass ``require_action_chain_id=True``.
+    When VSA evidence is bound (``vsa_evidence_bundle_id`` present or
+    ``require_vsa_binding=True``), ``vsa_evidence_bundle_hash`` is required.
+    Institutional / AS-04 writers pass ``require_artifact_digests=True`` to bind
+    the frozen packet digest map into grant source.
     """
     errors: list[str] = []
     if not isinstance(source, dict):
@@ -70,6 +110,25 @@ def validate_source_block(
         _require_nonempty_str(source, key, errors)
     for key in REQUIRED_SOURCE_HASHES:
         _require_hash(source, key, errors)
+
+    chain_id = source.get("action_chain_id")
+    if require_action_chain_id or chain_id is not None:
+        if not _is_uuid4(chain_id):
+            errors.append("source.action_chain_id required (UUID4)")
+
+    if require_artifact_digests or source.get("artifact_digests") is not None:
+        _validate_artifact_digests(source, errors)
+
+    vsa_id = source.get("vsa_evidence_bundle_id")
+    vsa_needed = require_vsa_binding or (
+        isinstance(vsa_id, str) and bool(vsa_id.strip())
+    )
+    if vsa_needed:
+        if not isinstance(vsa_id, str) or not vsa_id.strip():
+            errors.append("source.vsa_evidence_bundle_id required when VSA binding set")
+        _require_hash(source, "vsa_evidence_bundle_hash", errors)
+    elif source.get("vsa_evidence_bundle_hash") is not None:
+        _require_hash(source, "vsa_evidence_bundle_hash", errors)
 
     session = bool(source.get("session_id"))
     if require_session is True:
@@ -121,8 +180,17 @@ def require_valid_source_block(
     source: dict[str, Any] | None,
     *,
     require_session: bool | None = None,
+    require_action_chain_id: bool = False,
+    require_vsa_binding: bool = False,
+    require_artifact_digests: bool = False,
 ) -> None:
-    errors = validate_source_block(source, require_session=require_session)
+    errors = validate_source_block(
+        source,
+        require_session=require_session,
+        require_action_chain_id=require_action_chain_id,
+        require_vsa_binding=require_vsa_binding,
+        require_artifact_digests=require_artifact_digests,
+    )
     if errors:
         raise EnvelopeValidationError(
             "Invalid grant source block: " + "; ".join(errors),

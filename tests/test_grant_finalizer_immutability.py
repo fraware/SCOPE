@@ -25,9 +25,10 @@ from scope.grant_finalizer import (
     to_canonical_grant_bytes,
 )
 from scope.hash import verify_hash
-from scope.scopes import envelope_for_scope
 from scope.signing import Ed25519Signer
 from scope.sqlite_ledger import SqliteScopeLedger
+from tests.grant_hardening_helpers import institutional_approval
+from tests.independence_helpers import independence_reviewer
 
 ROOT = Path(__file__).resolve().parent.parent
 EX = ROOT / "examples" / "protocol_change_review"
@@ -41,12 +42,7 @@ FIXTURE_REVIEW_TRIGGER_HASH = "sha256:" + ("b2" * 32)
 
 
 def _approval_input(engine: ScopeEngine, scope: str = "protocol_draft") -> dict:
-    return {
-        "type": "approve_narrower_scope",
-        "approved_scope": scope,
-        "approved_authorization_envelope": envelope_for_scope(scope, engine.policy).to_dict(),
-        "rationale": "ok",
-    }
+    return institutional_approval(engine, scope)
 
 
 def _write_org_rbac(policy_dir: Path, members: dict[str, list[str]]) -> None:
@@ -115,10 +111,14 @@ def _issue_signed_grant(tmp_path: Path) -> tuple[FinalizedGrant, Ed25519Signer]:
     issuer = Ed25519Signer(issuer_key)
 
     engine = _engine_with_registry(tmp_path, "r1", key, pub)
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    packet = engine.create_packet(
+        EX / "akta_record.json",
+        EX / "review_trigger.json",
+        review_mode="bounded_execution_grant",
+    )
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         _approval_input(engine),
     )
     signed = engine.sign_decision(decision, Ed25519Signer(key))
@@ -253,6 +253,11 @@ def test_finalize_with_fixture_source_hashes() -> None:
             "akta_record_hash": FIXTURE_AKTA_RECORD_HASH,
             "review_trigger_id": "AKTA-REVTRIG-000001",
             "review_trigger_hash": FIXTURE_REVIEW_TRIGGER_HASH,
+            "action_chain_id": "11111111-1111-4111-8111-111111111111",
+            "artifact_digests": {
+                "akta_record": FIXTURE_AKTA_RECORD_HASH,
+                "review_trigger": FIXTURE_REVIEW_TRIGGER_HASH,
+            },
         },
         "authorization": {
             "authorization_envelope": {

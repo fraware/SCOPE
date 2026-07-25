@@ -249,8 +249,8 @@ def _write_completed_summary(
         "grant_id": grant["grant_id"],
         "approved_scope": auth.get("approved_scope", grant_scope),
         "requested_scope": requested_scope,
-        "allowed_tools": auth.get("allowed_tools", []),
-        "blocked_tools": auth.get("blocked_tools", []),
+        "allowed_tools": list(auth.get("allowed_tools") or []),
+        "blocked_tools": list(auth.get("blocked_tools") or []),
         "decision_type": decision["decision"]["type"],
         "adapter_contract_version": AKTA_REVIEW_CONTRACT_VERSION,
         "identity_assurance_level": provenance.get("identity_assurance_level", "IAL0"),
@@ -371,12 +371,15 @@ def run_akta_review(
     session_complete: bool = False,
     votes: str | Path | list[Any] | dict[str, Any] | None = None,
     enforce_rbac: bool | None = None,
+    review_mode: str | None = None,
 ) -> dict[str, Any]:
     """Create packet, submit approval decision, issue grant; write artifacts to out_dir."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    packet = engine.create_packet(akta_record, akta_trigger)
+    packet = engine.create_packet(
+        akta_record, akta_trigger, review_mode=review_mode
+    )
     if isinstance(reviewer, dict):
         reviewer_data = reviewer
     else:

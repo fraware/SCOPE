@@ -1,6 +1,6 @@
 # Institutional Guide
 
-Institutions adopting SCOPE 2.1 should start with the [institutional pilot guide](institutional_pilot_guide.md) for workshop flow, then use this page for production wiring and CI.
+Institutions adopting SCOPE 2.2 should start with the [institutional pilot guide](institutional_pilot_guide.md) for workshop flow and [runbooks/](runbooks/) for operator procedures, then use this page for production wiring and CI. Live IdP, WORM Object Lock, and remote ledger authority remain external (see [definition_of_done.md](definition_of_done.md)).
 
 ## Adoption checklist
 
@@ -78,9 +78,18 @@ SCOPE provides the authorization trail; it does not certify scientific correctne
 
 ## Related documentation
 
+- [runbooks/](runbooks/) — operator procedures and offline gates
 - [institutional_pilot_guide.md](institutional_pilot_guide.md) — workshop and lab integration
+- [pilot_sequence.md](pilot_sequence.md) — staged deployment modes
 - [production_deployment.md](production_deployment.md) — REST/IdP/ledger wiring
 - [trusted_boundary.md](trusted_boundary.md) — trust assumptions
 - [limitations.md](limitations.md) — in-repo vs external boundaries
 - [definition_of_done.md](definition_of_done.md) — readiness checklist
+- [adr/0010-institutional-pilot-release-boundaries.md](adr/0010-institutional-pilot-release-boundaries.md) — AS-08 claim boundary
 - [reviewer_guide.md](reviewer_guide.md) — role-specific guidance
+
+Offline gates (prefer before institutional CI):
+
+```bash
+python scripts/run_institutional_offline_gates.py
+```

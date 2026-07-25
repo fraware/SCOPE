@@ -1,0 +1,205 @@
+{
+  "action_chain_id": "58cdb12d-4be6-40d0-a9d2-322fc45520f7",
+  "authorization_manifest_hash": "sha256:e388e86224b2df4f96d118a1f1d7011f599e65eac222fdbd252e43344d69057c",
+  "authorization_schema_hash": "sha256:fb71236a9348edb20714b5ffc05524648e198f914c34433bb14e71122583fbc7",
+  "authorization_schema_version": "scientific-authorization-envelope-v2",
+  "authorization_status": "authorizing",
+  "capability_families_vocab_hash": "sha256:3a3547de8514d0d1488e1c5adceaf62a3034521a80c6ea650a4c91f5a0774b84",
+  "confidence": {
+    "requires_second_review": false,
+    "reviewer_confidence": 0.5
+  },
+  "constraint_types_vocab_hash": "sha256:e4bcde8b0327c4b499dca46f18c1a952a6ca2dfa5f33aa322a8477c67f819cc4",
+  "contracts_package_hash": "sha256:b063cdf8431b83f77d5dc03234548444ee2f39fc8be9b82fd41d0b12a41a6fb0",
+  "contracts_package_version": "2.2.0",
+  "decided_at": "2026-07-24T23:57:13Z",
+  "decision": {
+    "approved_authorization_envelope": {
+      "allowed_tools": [
+        "protocol_editor.draft_change"
+      ],
+      "blocked_tools": [
+        "lab_scheduler.prioritize",
+        "protocol_editor.update_active_protocol",
+        "robot_queue.submit"
+      ],
+      "capability_id": "CAP-1058C4AF6E2E487B8480250E21501782",
+      "cardinality": {
+        "maximum_items": 1,
+        "maximum_uses": 1,
+        "mode": "single"
+      },
+      "constraints": {},
+      "envelope_version": "scientific-authorization-envelope-v2",
+      "environment": {
+        "domain_overlay": "materials_v0.1",
+        "institution_id": "demo-institution",
+        "project_id": "demo_project",
+        "tenant_id": "lab-a"
+      },
+      "expiration": {
+        "absolute_expiration": "2099-01-01T00:00:00Z",
+        "expires_after": [
+          "policy_version_change",
+          "protocol_version_change"
+        ]
+      },
+      "family": "protocol",
+      "operation": "draft",
+      "responsibility_ceiling": "R4_methodological_modification",
+      "target": {
+        "protocol_id": "protocol-v3",
+        "protocol_version": "protocol_v3",
+        "type": "protocol"
+      }
+    },
+    "approved_scope": "protocol_draft",
+    "envelope_difference": {
+      "blocked_only_in_left": [],
+      "constraint_difference": {
+        "left_contains_right": true,
+        "only_in_left": {},
+        "only_in_right": {},
+        "right_contains_left": true
+      },
+      "contains_left_in_right": false,
+      "contains_right_in_left": true,
+      "family": "protocol",
+      "operation_left": "update_active",
+      "operation_right": "draft",
+      "result": "wider",
+      "same_family": true,
+      "tools_only_in_left": [
+        "protocol_editor.update_active_protocol"
+      ],
+      "tools_only_in_right": []
+    },
+    "rationale": "as04-institutional",
+    "rejected_scope": [
+      "tool:protocol_editor.update_active_protocol",
+      "protocol:update_active",
+      "tool:robot_queue.submit",
+      "tool:lab_scheduler.prioritize"
+    ],
+    "requested_authorization_envelope": {
+      "allowed_tools": [
+        "protocol_editor.draft_change",
+        "protocol_editor.update_active_protocol"
+      ],
+      "blocked_tools": [
+        "robot_queue.submit"
+      ],
+      "capability_id": "CAP-E2796BF3D715448BBC38A807E83CA7EB",
+      "cardinality": {
+        "maximum_items": null,
+        "maximum_uses": null,
+        "mode": "unbounded"
+      },
+      "constraints": {},
+      "envelope_version": "scientific-authorization-envelope-v2",
+      "environment": {
+        "domain_overlay": "materials_v0.1",
+        "project_id": "demo_project",
+        "tenant_id": "lab-a"
+      },
+      "expiration": {
+        "absolute_expiration": null,
+        "expires_after": []
+      },
+      "family": "protocol",
+      "operation": "update_active",
+      "responsibility_ceiling": "R4_methodological_modification",
+      "target": {
+        "protocol_id": "protocol-v3",
+        "protocol_version": "protocol_v3",
+        "type": "protocol"
+      }
+    },
+    "type": "approve_narrower_scope"
+  },
+  "decision_hash": "sha256:585f56d64b5a695ea4da928f031478b27a6cf0c71602ef6516805288e533f192",
+  "decision_id": "SCOPE-DEC-69B3CD189C5B4375B453D60C595332EC",
+  "decision_signature": "caoUFu3p1a76vyB6acaD0KPx5HqB2fm1dQK+P3y+3bHb7O69R3qcXJYlpTo5G6otC6pVy80JV/JJ8un796reDg==",
+  "expiration": {
+    "absolute_expiration": "2099-01-01T00:00:00Z",
+    "expires_after": [
+      "policy_version_change",
+      "protocol_version_change"
+    ],
+    "expires_on": [
+      "protocol_version_change",
+      "evidence_state_change",
+      "policy_version_change"
+    ],
+    "mode": "event_based"
+  },
+  "expiration_events_vocab_hash": "sha256:e9ce608233fed92f2c4801c4eb6a40834b228e0879fee3e47b8920771d8844f7",
+  "grant_schema_hash": "sha256:f02eca6194cdc793b53061e66ba899c359921e676c583360636bfa1399b07bd2",
+  "grant_status_schema_hash": "sha256:30530607e71b9e3e3317786dd148d98769c8e95829be4aa45aac448d6c4f04ed",
+  "operations_vocab_hash": "sha256:52799eec7f4a28a1f77239b16ed67b14838407dcad122f8b1ba91cd1d1538ec7",
+  "packet_id": "SCOPE-PKT-B879AFB741D844F7B48E0DCDA31E0EFA",
+  "provenance": {
+    "authority_checks": {
+      "delegation_id": null,
+      "rbac_enforced": false,
+      "rbac_role_valid": false,
+      "scope_approval_valid": true,
+      "scope_role_valid": true
+    },
+    "authorization_manifest_hash": "sha256:e388e86224b2df4f96d118a1f1d7011f599e65eac222fdbd252e43344d69057c",
+    "authorization_schema_hash": "sha256:fb71236a9348edb20714b5ffc05524648e198f914c34433bb14e71122583fbc7",
+    "authorization_schema_version": "scientific-authorization-envelope-v2",
+    "capability_families_vocab_hash": "sha256:3a3547de8514d0d1488e1c5adceaf62a3034521a80c6ea650a4c91f5a0774b84",
+    "constraint_types_vocab_hash": "sha256:e4bcde8b0327c4b499dca46f18c1a952a6ca2dfa5f33aa322a8477c67f819cc4",
+    "contracts_package_hash": "sha256:b063cdf8431b83f77d5dc03234548444ee2f39fc8be9b82fd41d0b12a41a6fb0",
+    "contracts_package_version": "2.2.0",
+    "expiration_events_vocab_hash": "sha256:e9ce608233fed92f2c4801c4eb6a40834b228e0879fee3e47b8920771d8844f7",
+    "grant_schema_hash": "sha256:f02eca6194cdc793b53061e66ba899c359921e676c583360636bfa1399b07bd2",
+    "grant_status_schema_hash": "sha256:30530607e71b9e3e3317786dd148d98769c8e95829be4aa45aac448d6c4f04ed",
+    "identity_assurance_level": "IAL1",
+    "identity_source": "local_signed_key",
+    "operations_vocab_hash": "sha256:52799eec7f4a28a1f77239b16ed67b14838407dcad122f8b1ba91cd1d1538ec7",
+    "reviewer_key_registry_hash": "sha256:bbdd29a6f89ad453bdd78259e02696631a553d79bc4077e8b04e2e2a2bfa31a2",
+    "reviewer_key_registry_version": "institutional-pilot-as-registry-v1",
+    "role_resolution_source": "local_signed_key",
+    "runtime_evaluator_registry_hash": "sha256:b614822c5f51d7e8b3237f813b03174637651ad93594497a427b43c8887887be",
+    "scope_policy_hash": "sha256:31826a8e9b30164f3bd1d7004b79c3eebe6478fdc0e69617abd22a0d41c5ad73",
+    "scope_policy_version": "scope-core-v1.0",
+    "scope_trust_root_hash": "sha256:e388e86224b2df4f96d118a1f1d7011f599e65eac222fdbd252e43344d69057c",
+    "target_types_vocab_hash": "sha256:82ea6e600a9f4c49f5a63d01344615b217f5ef4895a6a8160803eec1dc52e7e0"
+  },
+  "review_mode": "bounded_execution_grant",
+  "reviewer": {
+    "conflict_declared": false,
+    "declared_expertise": [],
+    "independence": {
+      "actual_scope_of_review": "Packet artifacts and requested authorization envelope.",
+      "blinding_condition": "not_applicable",
+      "conflict_declaration": {
+        "declared": false,
+        "declared_at": "2026-07-24T20:00:00Z",
+        "statement": "No conflict declared for test."
+      },
+      "independence_schema_version": "scope-reviewer-independence-v1",
+      "relationship_to_action_owner": "unknown",
+      "relationship_to_evidence_producer": "none",
+      "required_expertise": [],
+      "role": "protocol_owner",
+      "saw_model_recommendations": false
+    },
+    "reviewer_id": "r1",
+    "reviewer_public_key_ref": "sha256:feea3a0b74927afa9286237e5da1e13e3538f9eb8f9515790e81555a0ec3d6f3",
+    "role": "protocol_owner"
+  },
+  "reviewer_public_key_path": "C:\\Users\\mateo\\SCOPE\\examples\\institutional_pilot_as\\_build\\reviewer.pub",
+  "reviewer_public_key_ref": "sha256:feea3a0b74927afa9286237e5da1e13e3538f9eb8f9515790e81555a0ec3d6f3",
+  "runtime_evaluator_registry_hash": "sha256:b614822c5f51d7e8b3237f813b03174637651ad93594497a427b43c8887887be",
+  "signature_algorithm": "ed25519",
+  "signed_payload_hash": "sha256:585f56d64b5a695ea4da928f031478b27a6cf0c71602ef6516805288e533f192",
+  "source": {
+    "action_chain_id": "58cdb12d-4be6-40d0-a9d2-322fc45520f7",
+    "packet_hash": "sha256:9d75c3698ab7159dafd2a782f133712668201c7b3aed1d108cc68d8a539edb7a",
+    "packet_id": "SCOPE-PKT-B879AFB741D844F7B48E0DCDA31E0EFA"
+  },
+  "target_types_vocab_hash": "sha256:82ea6e600a9f4c49f5a63d01344615b217f5ef4895a6a8160803eec1dc52e7e0"
+}

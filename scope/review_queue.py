@@ -79,6 +79,10 @@ class ReviewQueue:
                 "akta_admissibility": packet["review_request"].get("akta_admissibility"),
             },
         }
+        review_mode = packet.get("review_mode")
+        if review_mode:
+            artifact["review_mode"] = review_mode
+            artifact["packet_snapshot"]["review_mode"] = review_mode
         queue = cls(artifact)
         queue.validate()
         if persist:

@@ -1,0 +1,18 @@
+# SCOPE review-mode grant policy (SCOPE-AS-03)
+#
+# Mode 4 (execution_adjacent_approval) may only authorize non-execution
+# families under the responsibility ceiling. YAML may tighten the built-in
+# allowlist (intersection); it cannot add the execution family.
+version: scope-review-mode-grant-v1
+modes:
+  execution_adjacent_approval:
+    allowed_families:
+      - interpretation
+      - recommendation
+      - protocol
+      - experiment_plan
+      - queue
+      - permissions
+      - publication
+      - memory
+    max_responsibility_ceiling: R4_methodological_modification

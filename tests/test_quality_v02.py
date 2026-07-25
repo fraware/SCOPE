@@ -2,7 +2,7 @@
 
 from scope.ledger import ScopeLedger
 from scope.policy import PolicyStore
-from scope.quality import analyze_ledger
+from scope.quality import analyze_ledger, hash_reviewer_id
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent
 
@@ -21,8 +21,10 @@ def test_fast_approval_reviewer_metrics():
         },
     )
     report = analyze_ledger(ledger.events(), policy)
-    assert report["by_reviewer"]["reviewer_fast"]["fast_approvals"] == 1
+    reviewer_key = hash_reviewer_id("reviewer_fast")
+    assert report["by_reviewer"][reviewer_key]["fast_approvals"] == 1
     assert report["by_role"]["protocol_owner"]["decisions"] == 1
+    assert "reviewer_fast" not in report["by_reviewer"]
 
 
 def test_stale_grant_by_action_type():

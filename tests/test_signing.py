@@ -6,6 +6,7 @@ import pytest
 
 from scope import ScopeEngine
 from scope.signing import Ed25519Signer
+from tests.independence_helpers import independence_reviewer
 
 ROOT = Path(__file__).resolve().parent.parent
 EX = ROOT / "examples" / "protocol_change_review"
@@ -20,7 +21,7 @@ def test_sign_and_verify_decision(tmp_path):
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         {"type": "approve_narrower_scope", "approved_scope": "protocol_draft", "rationale": "ok"},
     )
     signer = Ed25519Signer(key)
@@ -39,7 +40,7 @@ def test_sign_and_verify_grant(tmp_path):
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         {"type": "approve_narrower_scope", "approved_scope": "protocol_draft", "rationale": "ok"},
     )
     grant = engine.issue_grant(packet, decision)
@@ -61,7 +62,7 @@ def test_tamper_detection(tmp_path):
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         {"type": "approve_narrower_scope", "approved_scope": "protocol_draft", "rationale": "ok"},
     )
     signer = Ed25519Signer(key)
@@ -100,7 +101,7 @@ def test_production_mode_unsigned_submit_ok_grant_blocked(monkeypatch, tmp_path)
     envelope = envelope_for_scope("protocol_draft", engine.policy).to_dict()
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         {
             "type": "approve_narrower_scope",
             "approved_authorization_envelope": envelope,
@@ -125,7 +126,7 @@ def test_pcs_export_includes_signatures(tmp_path):
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         {"type": "approve_narrower_scope", "approved_scope": "protocol_draft", "rationale": "ok"},
     )
     signer = Ed25519Signer(key)

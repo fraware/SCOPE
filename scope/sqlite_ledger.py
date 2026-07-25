@@ -22,6 +22,7 @@ from scope.ledger_status import (
     maximum_uses_from_grant,
     resolve_consume_idempotency,
 )
+from scope.runtime_event_types import EVENT_RUNTIME_CONSUME, is_grant_use_event
 
 
 def _utc_now() -> str:
@@ -79,7 +80,9 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 _CONSUME_IDEMPOTENCY_INDEX_SQL = """
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_consume_idempotency
     ON ledger_events(tenant_id, grant_id, idempotency_key)
-    WHERE idempotency_key IS NOT NULL AND event_type = 'grant_used' AND grant_id IS NOT NULL;
+    WHERE idempotency_key IS NOT NULL
+      AND event_type IN ('grant_used', 'runtime_consume')
+      AND grant_id IS NOT NULL;
 """
 
 # Incremental migrations for databases created before SCHEMA_VERSION.
@@ -105,9 +108,16 @@ _MIGRATIONS: list[tuple[int, str, str]] = [
         DROP INDEX IF EXISTS idx_ledger_idempotency;
         """,
     ),
+    (
+        4,
+        "runtime_consume_idempotency_event_types",
+        """
+        DROP INDEX IF EXISTS idx_ledger_consume_idempotency;
+        """,
+    ),
 ]
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 class SqliteScopeLedger:
@@ -297,6 +307,7 @@ class SqliteScopeLedger:
         packet_id: str | None = None,
         decision_id: str | None = None,
         grant_id: str | None = None,
+        action_chain_id: str | None = None,
         metadata: dict[str, Any] | None = None,
         tenant_id: str | None = None,
         idempotency_key: str | None = None,
@@ -308,11 +319,11 @@ class SqliteScopeLedger:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
                 if idempotency_key:
-                    if event_type == "grant_used" and grant_id:
+                    if is_grant_use_event(event_type) and grant_id:
                         existing = self._conn.execute(
                             "SELECT event_json, action_hash FROM ledger_events "
                             "WHERE tenant_id = ? AND grant_id = ? AND idempotency_key = ? "
-                            "AND event_type = 'grant_used'",
+                            "AND event_type IN ('grant_used', 'runtime_consume')",
                             (tenant, grant_id, idempotency_key),
                         ).fetchone()
                     else:
@@ -344,6 +355,8 @@ class SqliteScopeLedger:
                     event["decision_id"] = decision_id
                 if grant_id:
                     event["grant_id"] = grant_id
+                if action_chain_id:
+                    event["action_chain_id"] = action_chain_id
                 meta = dict(metadata or {})
                 if action_hash:
                     event["action_hash"] = action_hash
@@ -701,7 +714,7 @@ class SqliteScopeLedger:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT event_json FROM ledger_events "
-                "WHERE tenant_id = ? AND event_type = 'grant_used'",
+                "WHERE tenant_id = ? AND event_type IN ('grant_used', 'runtime_consume')",
                 (tenant,),
             ).fetchall()
         return sum(
@@ -720,6 +733,7 @@ class SqliteScopeLedger:
         actor_id: str | None = None,
         idempotency_key: str | None = None,
         action_hash: str | None = None,
+        action_chain_id: str | None = None,
         enqueue_outbox: bool = True,
     ) -> dict[str, Any]:
         """
@@ -737,7 +751,7 @@ class SqliteScopeLedger:
                     existing = self._conn.execute(
                         "SELECT event_json, action_hash FROM ledger_events "
                         "WHERE tenant_id = ? AND grant_id = ? AND idempotency_key = ? "
-                        "AND event_type = 'grant_used'",
+                        "AND event_type IN ('grant_used', 'runtime_consume')",
                         (tenant, grant_id, idempotency_key),
                     ).fetchone()
                     if existing is None:
@@ -745,7 +759,7 @@ class SqliteScopeLedger:
                         existing = self._conn.execute(
                             "SELECT event_json, action_hash FROM ledger_events "
                             "WHERE tenant_id = ? AND idempotency_key = ? "
-                            "AND event_type = 'grant_used'",
+                            "AND event_type IN ('grant_used', 'runtime_consume')",
                             (tenant, idempotency_key),
                         ).fetchone()
                         if existing is not None:
@@ -814,7 +828,7 @@ class SqliteScopeLedger:
                 event: dict[str, Any] = {
                     "event_id": new_event_id(),
                     "timestamp": now,
-                    "event_type": "grant_used",
+                    "event_type": EVENT_RUNTIME_CONSUME,
                     "tenant_id": tenant,
                     "previous_event_hash": self._last_hash_unlocked(tenant),
                     "delivery_state": "pending" if use_outbox else "delivered",
@@ -824,6 +838,8 @@ class SqliteScopeLedger:
                     event["actor_id"] = actor_id
                 if action_hash:
                     event["action_hash"] = action_hash
+                if action_chain_id:
+                    event["action_chain_id"] = action_chain_id
                 if meta:
                     event["metadata"] = meta
                 event = attach_hash(event, "event_hash")
@@ -836,7 +852,7 @@ class SqliteScopeLedger:
                         (
                             event["event_id"],
                             tenant,
-                            "grant_used",
+                            EVENT_RUNTIME_CONSUME,
                             json.dumps(event, sort_keys=True),
                             event["event_hash"],
                             event["previous_event_hash"],
@@ -855,7 +871,7 @@ class SqliteScopeLedger:
                     raced = self._conn.execute(
                         "SELECT event_json, action_hash FROM ledger_events "
                         "WHERE tenant_id = ? AND grant_id = ? AND idempotency_key = ? "
-                        "AND event_type = 'grant_used'",
+                        "AND event_type IN ('grant_used', 'runtime_consume')",
                         (tenant, grant_id, idempotency_key),
                     ).fetchone()
                     if raced is None:
@@ -898,7 +914,7 @@ class SqliteScopeLedger:
     def _grant_use_count_unlocked(self, tenant: str, grant_id: str) -> int:
         rows = self._conn.execute(
             "SELECT event_json FROM ledger_events "
-            "WHERE tenant_id = ? AND event_type = 'grant_used'",
+            "WHERE tenant_id = ? AND event_type IN ('grant_used', 'runtime_consume')",
             (tenant,),
         ).fetchall()
         return sum(
@@ -908,7 +924,7 @@ class SqliteScopeLedger:
         )
 
     def grant_used(self, grant_id: str) -> bool:
-        return any(e.get("event_type") == "grant_used" for e in self.events_for_grant(grant_id))
+        return any(is_grant_use_event(e) for e in self.events_for_grant(grant_id))
 
     def grant_revoked(self, grant_id: str) -> bool:
         return any(

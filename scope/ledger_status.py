@@ -12,6 +12,7 @@ from scientific_authorization_contracts.status import (
 )
 
 from scope.hash import compute_hash
+from scope.runtime_event_types import is_grant_use_event
 
 
 def _utc_now() -> str:
@@ -22,6 +23,10 @@ def maximum_uses_from_grant(grant: Mapping[str, Any] | None) -> int | None:
     """Resolve cardinality ceiling from a grant artifact (None = unbounded)."""
     if not grant:
         return None
+    # Optional usage_budget.max_uses is an alias (SCOPE-AS-04); not a monetary budget.
+    budget = (grant.get("constraints") or {}).get("usage_budget")
+    if isinstance(budget, Mapping) and budget.get("max_uses") is not None:
+        return int(budget["max_uses"])
     card = (
         (grant.get("authorization") or {})
         .get("authorization_envelope", {})
@@ -64,11 +69,11 @@ def last_use_facts(
     *,
     sequences: list[int | None] | None = None,
 ) -> tuple[str | None, int | None]:
-    """Return (last_use_event_id, last_use_sequence) from grant_used events."""
+    """Return (last_use_event_id, last_use_sequence) from grant use events."""
     last_id: str | None = None
     last_seq: int | None = None
     for idx, event in enumerate(events):
-        if event.get("event_type") != "grant_used":
+        if not is_grant_use_event(event):
             continue
         last_id = str(event.get("event_id") or "") or None
         if sequences is not None and idx < len(sequences) and sequences[idx] is not None:
@@ -94,7 +99,7 @@ def build_grant_status(
     Writers emit ``exhausted`` (not legacy used/consumed). ``active`` may have
     ``use_count > 0`` while uses remain.
     """
-    use_events = [e for e in events if e.get("event_type") == "grant_used"]
+    use_events = [e for e in events if is_grant_use_event(e)]
     use_count = len(use_events)
     revoked = any(
         e.get("event_type") in ("grant_revoked", "reviewer_withdrawal") for e in events

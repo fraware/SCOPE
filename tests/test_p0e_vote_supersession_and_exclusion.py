@@ -10,8 +10,9 @@ import yaml
 
 from scope import ScopeEngine
 from scope.errors import DecisionValidationError, GrantValidationError
-from scope.scopes import envelope_for_scope
+from tests.grant_hardening_helpers import institutional_envelope_dict
 from scope.signing import Ed25519Signer
+from tests.independence_helpers import independence_reviewer
 
 ROOT = Path(__file__).resolve().parent.parent
 POLICY = ROOT / "policy"
@@ -22,7 +23,9 @@ def _approval(engine: ScopeEngine, scope: str = "protocol_draft") -> dict:
     return {
         "type": "approve_narrower_scope",
         "approved_scope": scope,
-        "approved_authorization_envelope": envelope_for_scope(scope, engine.policy).to_dict(),
+        "approved_authorization_envelope": institutional_envelope_dict(
+            engine.policy, scope
+        ),
         "rationale": "ok",
     }
 
@@ -40,7 +43,9 @@ def _a6_packet(engine: ScopeEngine):
         },
     }
     record = {"record_id": "AKTA-A6", "scientific_action_type": "A6_experimental_planning"}
-    return engine.create_packet(record, trigger)
+    return engine.create_packet(
+        record, trigger, review_mode="bounded_execution_grant"
+    )
 
 
 def _engine_with_reviewers(
@@ -105,14 +110,14 @@ def _engine_with_reviewers(
 
 def test_superseded_vote_excluded_from_active_and_resolve():
     engine = ScopeEngine.from_policy_dir(POLICY)
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json", review_mode="bounded_execution_grant")
     session = engine.create_review_session(
         packet, quorum_policy={"mode": "require_any", "required_roles": ["protocol_owner"]}
     )
     d1 = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1", "protocol_owner"),
         {
             "type": "approve_narrower_scope",
             "approved_scope": "clarification_only",
@@ -122,7 +127,7 @@ def test_superseded_vote_excluded_from_active_and_resolve():
     d2 = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1", "protocol_owner"),
         _approval(engine),
         replace_vote=True,
     )
@@ -139,12 +144,12 @@ def test_superseded_vote_excluded_from_active_and_resolve():
 
 def test_packet_mismatched_vote_rejected_at_add():
     engine = ScopeEngine.from_policy_dir(POLICY)
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
-    other = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json", review_mode="bounded_execution_grant")
+    other = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json", review_mode="bounded_execution_grant")
     session = engine.create_review_session(packet)
     decision = engine.submit_decision(
         other,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1", "protocol_owner"),
         _approval(engine),
     )
     with pytest.raises(DecisionValidationError, match="packet_id"):
@@ -161,14 +166,14 @@ def test_forged_signature_excluded_blocks_required_role_quorum(tmp_path, monkeyp
     Ed25519Signer.generate_keypair(issuer_key, issuer_pub)
 
     engine = _engine_with_reviewers(tmp_path, {"r1": (key, pub)})
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json", review_mode="bounded_execution_grant")
     session = engine.create_review_session(
         packet, quorum_policy={"mode": "require_any", "required_roles": ["protocol_owner"]}
     )
     decision = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1", "protocol_owner"),
         _approval(engine),
     )
     signed = engine.sign_decision(decision, Ed25519Signer(key))
@@ -205,26 +210,26 @@ def test_revoked_key_vote_excluded_prevents_a6_quorum(tmp_path, monkeypatch):
     d_ds = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "ds1", "role": "domain_scientist"},
+        independence_reviewer("ds1", "domain_scientist"),
         {
             "type": "approve_narrower_scope",
             "approved_scope": "single_validation_plan",
-            "approved_authorization_envelope": envelope_for_scope(
-                "single_validation_plan", engine.policy
-            ).to_dict(),
+            "approved_authorization_envelope": institutional_envelope_dict(
+                engine.policy, "single_validation_plan"
+            ),
             "rationale": "ok",
         },
     )
     d_po = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "po1", "role": "protocol_owner"},
+        independence_reviewer("po1", "protocol_owner"),
         {
             "type": "approve_narrower_scope",
             "approved_scope": "single_validation_plan",
-            "approved_authorization_envelope": envelope_for_scope(
-                "single_validation_plan", engine.policy
-            ).to_dict(),
+            "approved_authorization_envelope": institutional_envelope_dict(
+                engine.policy, "single_validation_plan"
+            ),
             "rationale": "ok",
         },
     )
@@ -273,14 +278,14 @@ def test_expired_delegation_vote_excluded(tmp_path, monkeypatch):
         yaml.safe_dump(delegations), encoding="utf-8"
     )
 
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json", review_mode="bounded_execution_grant")
     session = engine.create_review_session(
         packet, quorum_policy={"mode": "require_any", "required_roles": ["protocol_owner"]}
     )
     decision = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1", "protocol_owner"),
         _approval(engine),
     )
     signed = engine.sign_decision(decision, Ed25519Signer(key))
@@ -307,14 +312,14 @@ def test_packet_hash_mismatch_excluded_from_session_grant(tmp_path, monkeypatch)
     Ed25519Signer.generate_keypair(issuer_key, issuer_pub)
 
     engine = _engine_with_reviewers(tmp_path, {"r1": (key, pub)})
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json", review_mode="bounded_execution_grant")
     session = engine.create_review_session(
         packet, quorum_policy={"mode": "require_any", "required_roles": ["protocol_owner"]}
     )
     decision = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1", "protocol_owner"),
         _approval(engine),
     )
     signed = engine.sign_decision(decision, Ed25519Signer(key))
@@ -339,15 +344,19 @@ def test_signed_session_resolution_artifact_present(tmp_path, monkeypatch):
     issuer_key, issuer_pub = tmp_path / "issuer.pem", tmp_path / "issuer.pub"
     Ed25519Signer.generate_keypair(issuer_key, issuer_pub)
 
-    engine = _engine_with_reviewers(tmp_path, {"r1": (key, pub)})
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    engine = _engine_with_reviewers(tmp_path, {"r1": (key, pub)}, tenant_id="lab-a")
+    packet = engine.create_packet(
+        EX / "akta_record.json",
+        EX / "review_trigger.json",
+        review_mode="bounded_execution_grant",
+    )
     session = engine.create_review_session(
         packet, quorum_policy={"mode": "require_any", "required_roles": ["protocol_owner"]}
     )
     decision = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1", "protocol_owner"),
         _approval(engine),
     )
     signed = engine.sign_decision(decision, Ed25519Signer(key))
@@ -369,19 +378,19 @@ def test_signed_session_resolution_artifact_present(tmp_path, monkeypatch):
 
 def test_reviewer_uniqueness_without_replace_raises():
     engine = ScopeEngine.from_policy_dir(POLICY)
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json", review_mode="bounded_execution_grant")
     session = engine.create_review_session(packet)
     engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1", "protocol_owner"),
         _approval(engine),
     )
     with pytest.raises(DecisionValidationError, match="Duplicate vote"):
         engine.submit_session_decision(
             session,
             packet,
-            {"reviewer_id": "r1", "role": "protocol_owner"},
+            independence_reviewer("r1", "protocol_owner"),
             _approval(engine),
             replace_vote=False,
         )

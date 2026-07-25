@@ -1,0 +1,22 @@
+{
+  "reviewer_id": "reviewer_po_001",
+  "role": "protocol_owner",
+  "domain": "protocol_governance",
+  "declared_expertise": ["protocol_change_control"],
+  "independence": {
+    "independence_schema_version": "scope-reviewer-independence-v1",
+    "role": "protocol_owner",
+    "domain": "protocol_governance",
+    "conflict_declaration": {
+      "declared": false,
+      "statement": "No conflict.",
+      "declared_at": "2026-07-24T20:00:00Z"
+    },
+    "relationship_to_evidence_producer": "none",
+    "relationship_to_action_owner": "none",
+    "required_expertise": [],
+    "actual_scope_of_review": "Packet review under claimed blinding.",
+    "saw_model_recommendations": true,
+    "blinding_condition": "blinded"
+  }
+}

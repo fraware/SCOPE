@@ -65,6 +65,7 @@ def _scenario_envelope() -> AuthorizationEnvelope:
             "environment": {
                 "tenant_id": TENANT_ID,
                 "project_id": PROJECT_ID,
+                "institution_id": "demo-institution",
                 "domain_overlay": "materials_v0.1",
             },
             "responsibility_ceiling": CEILING,
@@ -73,7 +74,7 @@ def _scenario_envelope() -> AuthorizationEnvelope:
                 "requires_pf_core_trace": True,
             },
             "expiration": {
-                "absolute_expiration": None,
+                "absolute_expiration": "2099-01-01T00:00:00Z",
                 "expires_after": [
                     "protocol_version_change",
                     "policy_version_change",
@@ -238,6 +239,7 @@ def _full_action(grant: dict[str, Any], packet: dict[str, Any]) -> RuntimeAction
         environment={
             "tenant_id": TENANT_ID,
             "project_id": PROJECT_ID,
+            "institution_id": "demo-institution",
             "domain_overlay": "materials_v0.1",
         },
         responsibility_level=CEILING,
@@ -247,6 +249,18 @@ def _full_action(grant: dict[str, Any], packet: dict[str, Any]) -> RuntimeAction
         validation_status=packet["scientific_context"].get("validation_status"),
         tool_registry_hash=TOOL_REGISTRY_HASH,
         policy_manifest_hash=_bound_manifest_hash(grant),
+        control_evidence={
+            "requires_recording": {
+                "satisfied": True,
+                "artifact_id": "rec-1",
+                "artifact_hash": "sha256:" + ("cd" * 32),
+            },
+            "requires_pf_core_trace": {
+                "satisfied": True,
+                "trace_id": "tr-1",
+                "trace_hash": "sha256:" + ("cd" * 32),
+            },
+        },
     )
 
 
@@ -401,6 +415,7 @@ def test_protocol_modification_acceptance_scenario(tmp_path: Path) -> None:
         environment={
             "tenant_id": "lab-b",
             "project_id": PROJECT_ID,
+            "institution_id": "demo-institution",
             "domain_overlay": "materials_v0.1",
         },
         responsibility_level=CEILING,

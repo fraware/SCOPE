@@ -17,9 +17,10 @@ from scope.grant_finalizer import (
     thaw_grant,
 )
 from scope.hash import verify_hash
-from scope.scopes import envelope_for_scope
 from scope.signing import Ed25519Signer
 from scope.sqlite_ledger import SqliteScopeLedger
+from tests.grant_hardening_helpers import institutional_approval
+from tests.independence_helpers import independence_reviewer
 
 ROOT = Path(__file__).resolve().parent.parent
 EX = ROOT / "examples" / "protocol_change_review"
@@ -27,12 +28,7 @@ POLICY = ROOT / "policy"
 
 
 def _approval_input(engine: ScopeEngine, scope: str = "protocol_draft") -> dict:
-    return {
-        "type": "approve_narrower_scope",
-        "approved_scope": scope,
-        "approved_authorization_envelope": envelope_for_scope(scope, engine.policy).to_dict(),
-        "rationale": "ok",
-    }
+    return institutional_approval(engine, scope)
 
 
 def _write_org_rbac(policy_dir: Path, members: dict[str, list[str]]) -> None:
@@ -101,10 +97,14 @@ def test_single_decision_returned_grant_signature_verifies(tmp_path) -> None:
     issuer = Ed25519Signer(issuer_key)
 
     engine = _engine_with_registry(tmp_path, "r1", key, pub)
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    packet = engine.create_packet(
+        EX / "akta_record.json",
+        EX / "review_trigger.json",
+        review_mode="bounded_execution_grant",
+    )
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         _approval_input(engine),
     )
     signed = engine.sign_decision(decision, Ed25519Signer(key))
@@ -129,14 +129,18 @@ def test_session_returned_grant_signature_verifies(tmp_path) -> None:
     issuer = Ed25519Signer(issuer_key)
 
     engine = _engine_with_registry(tmp_path, "r1", key, pub)
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    packet = engine.create_packet(
+        EX / "akta_record.json",
+        EX / "review_trigger.json",
+        review_mode="bounded_execution_grant",
+    )
     session = engine.create_review_session(
         packet, quorum_policy={"mode": "require_any", "required_roles": ["protocol_owner"]}
     )
     decision = engine.submit_session_decision(
         session,
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         _approval_input(engine),
     )
     signed = engine.sign_decision(decision, Ed25519Signer(key))
@@ -163,10 +167,14 @@ def test_any_post_signature_mutation_invalidates_grant(tmp_path) -> None:
     issuer = Ed25519Signer(issuer_key)
 
     engine = _engine_with_registry(tmp_path, "r1", key, pub)
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    packet = engine.create_packet(
+        EX / "akta_record.json",
+        EX / "review_trigger.json",
+        review_mode="bounded_execution_grant",
+    )
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         _approval_input(engine),
     )
     signed = engine.sign_decision(decision, Ed25519Signer(key))
@@ -192,10 +200,14 @@ def test_finalizer_is_deterministic_except_declared_ids_and_time(tmp_path) -> No
     issuer = Ed25519Signer(issuer_key)
 
     engine = _engine_with_registry(tmp_path, "r1", key, pub)
-    packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
+    packet = engine.create_packet(
+        EX / "akta_record.json",
+        EX / "review_trigger.json",
+        review_mode="bounded_execution_grant",
+    )
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         _approval_input(engine),
     )
     signed = engine.sign_decision(decision, Ed25519Signer(key))

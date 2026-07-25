@@ -122,6 +122,7 @@ def build_status_attestation_payload(
     flags: dict[str, Any] | None = None,
     issuer_identity: str | None = None,
     issuer_key_id: str | None = None,
+    action_chain_id: str | None = None,
 ) -> dict[str, Any]:
     """Unsigned attestation body prior to hash/sign."""
     normalized = normalize_status(status)
@@ -152,6 +153,8 @@ def build_status_attestation_payload(
         "last_use_sequence": counters["last_use_sequence"],
         "flags": dict(flags or {}),
     }
+    if action_chain_id is not None:
+        payload["action_chain_id"] = action_chain_id
     if trust_root_hash is not None:
         payload["trust_root_hash"] = trust_root_hash
     if audience is not None:

@@ -19,7 +19,7 @@ def test_milestone7_integrated_demo(tmp_path):
     engine = ScopeEngine.from_policy_dir(ROOT / "policy", ledger_path=ledger_path)
 
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
-    assert packet["review_request"]["required_review_roles"] == ["protocol_owner"]
+    assert list(packet["review_request"]["required_review_roles"]) == ["protocol_owner"]
     assert packet["review_request"]["akta_admissibility"] == "review_required"
     engine.validate_packet(packet)
 

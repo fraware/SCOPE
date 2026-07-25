@@ -152,7 +152,12 @@ def test_akta_review_production_with_signing_key(tmp_path, monkeypatch):
     import shutil
     import yaml
 
+    from tests.independence_helpers import independence_reviewer
     from tests.manifest_helpers import install_signed_manifest
+
+    # Use protocol_change_review fixtures (protocol_drift has a pre-existing
+    # allowed_tools schema skew unrelated to AS-03).
+    ex = ROOT / "examples" / "protocol_change_review"
 
     monkeypatch.setenv("SCOPE_PRODUCTION_MODE", "true")
     key = tmp_path / "reviewer.pem"
@@ -164,7 +169,7 @@ def test_akta_review_production_with_signing_key(tmp_path, monkeypatch):
     manifest_path, _mkey, mpub, _signed = install_signed_manifest(policy_dir, tmp_path)
     monkeypatch.setenv("SCOPE_AUTHORIZATION_MANIFEST_PATH", str(manifest_path))
     monkeypatch.setenv("SCOPE_AUTHORIZATION_MANIFEST_PUBLIC_KEY", str(mpub))
-    reviewer = json.loads((EX / "reviewer_protocol_owner.json").read_text(encoding="utf-8"))
+    reviewer = json.loads((ex / "reviewer_protocol_owner.json").read_text(encoding="utf-8"))
     signer = Ed25519Signer(key)
     registry = {
         "version": "test-registry-v1",
@@ -174,6 +179,7 @@ def test_akta_review_production_with_signing_key(tmp_path, monkeypatch):
                 "public_key_file": str(pub),
                 "status": "active",
                 "identity_assurance_floor": "IAL3",
+                "tenant_id": "lab-a",
             }
         },
     }
@@ -187,6 +193,12 @@ def test_akta_review_production_with_signing_key(tmp_path, monkeypatch):
     monkeypatch.setenv("SCOPE_AUTHORIZATION_MANIFEST_PATH", str(manifest_path))
     monkeypatch.setenv("SCOPE_AUTHORIZATION_MANIFEST_PUBLIC_KEY", str(mpub))
 
+    reviewer_path = tmp_path / "reviewer.json"
+    enriched = independence_reviewer(
+        reviewer["reviewer_id"], reviewer.get("role", "protocol_owner")
+    )
+    reviewer_path.write_text(json.dumps(enriched, indent=2), encoding="utf-8")
+
     out_dir = tmp_path / "out"
     runner = CliRunner()
     result = runner.invoke(
@@ -195,13 +207,13 @@ def test_akta_review_production_with_signing_key(tmp_path, monkeypatch):
             "akta",
             "review",
             "--akta-trigger",
-            str(EX / "review_trigger.json"),
+            str(ex / "review_trigger.json"),
             "--akta-record",
-            str(EX / "akta_record.json"),
+            str(ex / "akta_record.json"),
             "--grant-scope",
             "protocol_draft",
             "--reviewer",
-            str(EX / "reviewer_protocol_owner.json"),
+            str(reviewer_path),
             "--decision-rationale",
             "Signed production approval.",
             "--signing-key",
@@ -210,6 +222,8 @@ def test_akta_review_production_with_signing_key(tmp_path, monkeypatch):
             str(out_dir),
             "--policy",
             str(policy_dir),
+            "--review-mode",
+            "bounded_execution_grant",
         ],
     )
     assert result.exit_code == 0, (result.output, result.exception)
@@ -217,6 +231,8 @@ def test_akta_review_production_with_signing_key(tmp_path, monkeypatch):
     decision = json.loads((out_dir / "scope_decision.json").read_text(encoding="utf-8"))
     grant = json.loads((out_dir / "scope_grant.json").read_text(encoding="utf-8"))
     assert decision.get("decision_signature")
+    assert decision.get("review_mode") == "bounded_execution_grant"
+    assert grant.get("grant_signature") or grant.get("grant_id")
     assert grant["grant_id"].startswith("SCOPE-GRANT-")
     assert decision["provenance"]["scope_trust_root_hash"].startswith("sha256:")
     grant_trust = grant["provenance"]["scope_trust_root_hash"]

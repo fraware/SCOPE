@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scope.dev/schemas/scope_outcome_link.schema.json",
+  "title": "SCOPE Outcome Link",
+  "description": "Append-only binding from an execution/outcome observation to immutable decision and grant digests (SCOPE-AS-06 / ADR-0008). Never mutates decision or grant bytes. Quality aggregates (SCOPE-AS-07) may consume these links as calibration proxies, not scientific ground truth.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "outcome_link_id",
+    "action_chain_id",
+    "decision_id",
+    "decision_hash",
+    "grant_id",
+    "grant_hash",
+    "execution_run_id",
+    "scientific_memory_outcome_id",
+    "calibration_refs",
+    "outcome_class",
+    "recorded_at",
+    "outcome_hash"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "scope-outcome-link-v1"
+    },
+    "outcome_link_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "action_chain_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "UUID4 shared with the decision/grant chain"
+    },
+    "decision_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "decision_hash": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "description": "Digest of the immutable decision bytes; outcome links never rewrite this decision"
+    },
+    "grant_id": {
+      "type": ["string", "null"]
+    },
+    "grant_hash": {
+      "anyOf": [
+        { "type": "null" },
+        { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+      ]
+    },
+    "execution_run_id": {
+      "type": ["string", "null"],
+      "description": "Runtime execution run identifier when observed; null until present"
+    },
+    "scientific_memory_outcome_id": {
+      "type": ["string", "null"],
+      "description": "Optional Scientific Memory outcome id; fail closed if claimed present but empty/missing"
+    },
+    "calibration_refs": {
+      "type": ["object", "null"],
+      "description": "Optional calibration / proxy-label references for later quality aggregates (not scientific truth)",
+      "required": ["calibration_set_id", "calibration_label", "label_source"],
+      "properties": {
+        "calibration_set_id": { "type": ["string", "null"] },
+        "calibration_label": { "type": ["string", "null"] },
+        "label_source": { "type": ["string", "null"] },
+        "proxy_flags": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "additionalProperties": false
+    },
+    "outcome_class": {
+      "type": "string",
+      "enum": [
+        "execution_succeeded",
+        "execution_failed",
+        "execution_partial",
+        "not_observed",
+        "indeterminate",
+        "proxy_inappropriate_approval",
+        "proxy_unnecessary_denial"
+      ],
+      "description": "Stable outcome class for AS-07 calibration rates; proxy_* values are labels only, not ground truth"
+    },
+    "recorded_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "notes": {
+      "type": ["string", "null"]
+    },
+    "outcome_hash": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    }
+  },
+  "additionalProperties": false
+}

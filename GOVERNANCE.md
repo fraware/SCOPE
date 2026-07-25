@@ -1,20 +1,30 @@
 # Governance
 
-SCOPE is maintained as an open reference implementation for the Scoped Scientific Authorization Protocol.
+SCOPE is maintained as an open reference implementation for the Scoped Scientific
+Authorization Protocol.
 
 ## Current release
 
-- **Latest stable:** v1.0.0 (contract freeze)
-- **Policy bundle:** `scope-core-v1.0`
-- **AKTA adapter contract:** `scope-akta-review-v1.0`
+- **Latest stable line:** v2.2.x (`scope-protocol` + `scientific-authorization-contracts==2.2.0`)
+- **Release profile (in-repo):** institutional pilot AS-08 (`docs/release_manifest.json`)
+- **AKTA adapter contract:** `scope-akta-review-v1.0` (consumers branch on `summary.status`)
+- **Threat model pin:** `scope-threat-model-v2.2-as08` ([SECURITY.md](SECURITY.md))
 
-See [docs/compatibility_matrix.md](docs/compatibility_matrix.md) for cross-repo version alignment.
+See [docs/compatibility_matrix.md](docs/compatibility_matrix.md) for cross-repo
+version alignment and [docs/definition_of_done.md](docs/definition_of_done.md) for
+what remains external (live IdP, WORM Object Lock, remote ledger).
+
+Architecture decisions are recorded under [docs/adr/](docs/adr/). Accepted ADRs are
+immutable except non-semantic typo fixes (ADR-0000).
 
 ## Decision making
 
-- Protocol schema and policy changes require review against the design specification and threat model.
-- Breaking changes require a **major semver bump** (v1.0+).
-- Additive CLI flags and optional REST fields may ship in minor releases when schemas remain backward compatible.
+- Protocol schema and policy changes require review against the design specification,
+  threat model, and relevant ADRs.
+- Breaking changes require a **major semver bump**.
+- Additive CLI flags and optional REST fields may ship in minor releases when schemas
+  remain backward compatible.
+- New authorization semantics require a new ADR before merge.
 
 ## Roles
 
@@ -30,16 +40,18 @@ Semantic versioning from v0.1 onward.
 | --------- | ----- |
 | v0.8.x | Session workflow, split AKTA summary contracts |
 | v0.9.x | AKTA session-complete orchestration, ecosystem demo |
-| v0.10.x | Production trust (IdP, KMS, RBAC sync, WORM ledger) |
+| v0.10.x | Production trust adapters (IdP, KMS, RBAC sync, WORM sink) |
 | v0.11.x | Workflow product (webhooks, tickets, tenant isolation) |
 | v1.0.x | Schema freeze, compatibility matrix, governance alignment |
+| v2.0.x | AuthorizationEnvelope redesign; VerifiedDecision grants |
+| v2.2.x | Closed-loop grants + institutional pilot AS hardening |
 
-### v1.0 freeze criteria
+### Institutional pilot freeze criteria (AS-08)
 
-- AKTA review summary schemas stable; deprecation policy documented
-- Compatibility matrix published for SCOPE × AKTA × PF × PCS × VSA
-- Extended evals and pilot fixture verifier green on Python 3.10–3.12
-- SECURITY.md and CONTRIBUTING.md reflect production checklist
+- Offline gates green: `python scripts/run_institutional_offline_gates.py`
+- ADR tree through ADR-0010; DoD non-claims explicit
+- Full-stack fixture reconstructable: `examples/institutional_pilot_as/`
+- Live IdP / WORM / remote ledger **not** claimed without operator infra
 
 ## Breaking-change policy (AKTA contract)
 
@@ -47,8 +59,10 @@ Semantic versioning from v0.1 onward.
 - New optional summary fields → minor bump
 - CLI-only additive flags under existing contract → patch or minor with docs update
 
-Migration guides: [docs/akta_review_contract.md](docs/akta_review_contract.md).
+Migration guides: [docs/akta_review_contract.md](docs/akta_review_contract.md),
+[docs/migration_2.2.md](docs/migration_2.2.md), and AS migration docs under `docs/migration_*.md`.
 
 ## Security advisories
 
-Security fixes may be backported to supported minor lines per the [SECURITY.md](SECURITY.md) supported-versions table. Critical fixes on 0.8.x+ when feasible.
+Security fixes may be backported to supported minor lines per the
+[SECURITY.md](SECURITY.md) supported-versions table.

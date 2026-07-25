@@ -33,11 +33,12 @@ Sample layout: [examples/institutional_pilot/](../examples/institutional_pilot/)
 - `pf_obligation.json`
 - `release_manifest.json` (artifact hashes, trust root, registry metadata)
 
-Manifest includes `scope_trust_root_hash`, `registry_version`, `registry_hash`, and optional signature fields from signed decisions.
+Manifest includes `scope_trust_root_hash`, `registry_version`, `registry_hash`, optional signature fields from signed decisions, and (SCOPE-AS-05) `action_chain_id`, `pcs_release_id` / `pcs_release_hash`, and `pf_trace_ref` for reconstructable runtime evidence.
 
 All artifacts are schema-valid and canonically hashable for release verification.
 
 ## Related documentation
 
 - [pf_core_bridge.md](pf_core_bridge.md) — PF obligation export
+- [migration_runtime_evidence.md](migration_runtime_evidence.md) — runtime audit events
 - [key_management.md](key_management.md) — registry and trust root workflow

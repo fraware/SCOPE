@@ -24,7 +24,20 @@
         "akta_record_id": { "type": "string" },
         "packet_id": { "type": "string" },
         "decision_id": { "type": "string" },
-        "grant_id": { "type": "string" }
+        "grant_id": { "type": "string" },
+        "action_chain_id": { "type": "string", "format": "uuid" }
+      }
+    },
+    "action_chain_id": { "type": "string", "format": "uuid" },
+    "action_chain_refs": { "type": "object", "additionalProperties": true },
+    "pcs_release_id": { "type": "string" },
+    "pcs_release_hash": { "type": "string", "pattern": "^sha256:" },
+    "manifest_hash": { "type": "string", "pattern": "^sha256:" },
+    "pf_trace_ref": {
+      "type": "object",
+      "properties": {
+        "pf_trace_id": { "type": "string" },
+        "pf_trace_hash": { "type": "string", "pattern": "^sha256:" }
       }
     },
     "ledger_excerpt": { "type": "array" },

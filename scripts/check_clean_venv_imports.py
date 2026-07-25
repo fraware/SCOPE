@@ -205,11 +205,62 @@ engine = ScopeEngine.from_policy_dir(
     require_manifest_signature=False,
     issuer_verifier=Ed25519Signer(issuer_key),
 )
-packet = engine.create_packet(ex / "akta_record.json", ex / "review_trigger.json")
-envelope = envelope_for_scope("protocol_draft", engine.policy).to_dict()
+# SCOPE-AS institutional path: mode 5 + independence + grant bindings.
+# Must not silently fall back to pre-AS unsigned/unowned grant shape.
+packet = engine.create_packet(
+    ex / "akta_record.json",
+    ex / "review_trigger.json",
+    review_mode="bounded_execution_grant",
+)
+assert packet.get("review_mode") == "bounded_execution_grant"
+assert packet.get("action_chain_id")
+assert packet.get("packet_hash")
+envelope = envelope_for_scope(
+    "protocol_draft",
+    engine.policy,
+    environment={
+        "tenant_id": "lab-a",
+        "project_id": "demo_project",
+        "institution_id": "demo-institution",
+        "domain_overlay": "materials_v0.1",
+    },
+    expiration={
+        "absolute_expiration": "2099-01-01T00:00:00Z",
+        "expires_after": ["policy_version_change", "protocol_version_change"],
+    },
+).to_dict()
+card = dict(envelope.get("cardinality") or {})
+if card.get("mode") in (None, "unbounded"):
+    envelope["cardinality"] = {
+        "mode": "single",
+        "maximum_uses": 1,
+        "maximum_items": 1,
+    }
+independence = {
+    "independence_schema_version": "scope-reviewer-independence-v1",
+    "role": "protocol_owner",
+    "conflict_declaration": {
+        "declared": False,
+        "statement": "No conflict declared for clean-venv release probe.",
+        "declared_at": "2026-07-24T20:00:00Z",
+    },
+    "relationship_to_evidence_producer": "none",
+    "relationship_to_action_owner": "unknown",
+    "required_expertise": [],
+    "actual_scope_of_review": (
+        "Packet artifacts and requested authorization envelope."
+    ),
+    "saw_model_recommendations": False,
+    "blinding_condition": "not_applicable",
+}
 decision = engine.submit_decision(
     packet,
-    {"reviewer_id": "r1", "role": "protocol_owner"},
+    {
+        "reviewer_id": "r1",
+        "role": "protocol_owner",
+        "conflict_declared": False,
+        "independence": independence,
+    },
     {
         "type": "approve_narrower_scope",
         "approved_scope": "protocol_draft",
@@ -219,18 +270,27 @@ decision = engine.submit_decision(
 )
 decision = engine.sign_decision(decision, Ed25519Signer(key))
 assert decision.get("decision_signature")
+assert (decision.get("reviewer") or {}).get("independence")
 assert engine.verify_decision(decision, Ed25519Signer(key))
 grant = engine.issue_grant(packet, decision, issuer_signer=Ed25519Signer(issuer_key))
 assert grant.get("grant_signature")
 assert engine.verify_grant(grant, Ed25519Signer(issuer_key))
+source = grant.get("source") or {}
+assert source.get("action_chain_id") == packet.get("action_chain_id")
+assert source.get("artifact_digests") or source.get("packet_hash")
 env = (grant.get("authorization") or {}).get("authorization_envelope") or {}
 prov = grant.get("provenance") or {}
+grant_env = dict(env.get("environment") or {})
+assert grant_env.get("tenant_id") == "lab-a"
+assert grant_env.get("project_id") == "demo_project"
+assert grant_env.get("institution_id") == "demo-institution"
+assert (env.get("expiration") or {}).get("absolute_expiration")
 action = {
     "requested_tool": (env.get("allowed_tools") or ["protocol_editor.draft_change"])[0],
     "family": env.get("family") or "protocol",
     "operation": env.get("operation") or "draft",
     "target": dict(env.get("target") or {}),
-    "environment": dict(env.get("environment") or {}),
+    "environment": grant_env,
     "responsibility_level": env.get("responsibility_ceiling"),
     "protocol_version": (packet.get("scientific_context") or {}).get("protocol_version"),
     "evidence_state": (packet.get("scientific_context") or {}).get("evidence_state"),

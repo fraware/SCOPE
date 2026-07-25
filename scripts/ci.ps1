@@ -50,6 +50,9 @@ if ($Institutional) {
 } else {
     Invoke-Pip install --editable ".[dev]"
 }
+# Fail closed if a stale contracts wheel lacks AS-01..AS-04 APIs.
+python scripts/check_contracts_as_coherence.py
+if ($LASTEXITCODE -ne 0) { throw "contracts AS coherence failed" }
 ruff check scope tests evals adapters
 mypy scope
 pytest -m "not live_contract and not live_postgres"
@@ -58,6 +61,8 @@ python scripts/check_no_duplicate_envelope_algebra.py
 python scripts/check_clean_venv_imports.py
 python evals/run_review_cases.py --extended
 python scripts/verify_pilot_fixtures.py
+# Institutional offline gates (AS-01..AS-08 + full-stack fixture; no Postgres).
+python scripts/run_institutional_offline_gates.py
 
 if ($Institutional) {
     if (-not $env:SCOPE_REQUIRE_LIVE_POSTGRES) {

@@ -1,0 +1,47 @@
+﻿[
+    {
+        "step":  "pytest",
+        "exit":  1,
+        "status":  "FAIL"
+    },
+    {
+        "step":  "schema drift",
+        "exit":  0,
+        "status":  "PASS"
+    },
+    {
+        "step":  "no duplicate algebra",
+        "exit":  0,
+        "status":  "PASS"
+    },
+    {
+        "step":  "clean venv imports",
+        "exit":  0,
+        "status":  "PASS"
+    },
+    {
+        "step":  "evals extended",
+        "exit":  1,
+        "status":  "FAIL"
+    },
+    {
+        "step":  "pilot fixtures",
+        "exit":  0,
+        "status":  "PASS"
+    },
+    {
+        "step":  "ADR doc refs",
+        "exit":  0,
+        "status":  "PASS"
+    },
+    {
+        "step":  "ruff",
+        "exit":  1,
+        "status":  "FAIL (pre-existing)"
+    },
+    {
+        "step":  "mypy",
+        "exit":  1,
+        "status":  "FAIL (pre-existing)"
+    }
+]

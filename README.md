@@ -11,7 +11,7 @@
 
 **Scoped authorization for AI-shaped scientific work**
 
-[![Version](https://img.shields.io/badge/version-2.1.0-blue)](https://github.com/fraware/SCOPE/releases)
+[![Version](https://img.shields.io/badge/version-2.2.0-blue)](https://github.com/fraware/SCOPE/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![CI](https://github.com/fraware/SCOPE/actions/workflows/ci.yml/badge.svg)](https://github.com/fraware/SCOPE/actions/workflows/ci.yml)
@@ -60,7 +60,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-SCOPE 2.1 pins `scientific-authorization-contracts==2.1.0` as the sole authorization algebra package. Install contracts before SCOPE (CI does the same).
+SCOPE 2.2 pins `scientific-authorization-contracts==2.2.0` as the sole authorization algebra package. Install contracts before SCOPE (CI does the same).
 
 Run the bundled evaluation scenarios (8 core; add `--extended` for 14 more, 22 total):
 
@@ -69,7 +69,7 @@ python evals/run_review_cases.py
 python evals/run_review_cases.py --extended
 ```
 
-### Envelope-first decisions (SCOPE 2.1)
+### Envelope-first decisions (SCOPE 2.2)
 
 Production grants require an **authorization envelope**, not an unsigned scalar scope string alone. Reviewer decisions approve a typed envelope (`family`, `operation`, `targets`, `constraints`, …). Grant issuance finalizes and issuer-signs that envelope in one step (`finalize_and_sign_grant`).
 
@@ -187,7 +187,7 @@ scope grant check \
   --ledger ./out/scope_events.jsonl
 ```
 
-Python API (SCOPE 2.1):
+Python API (SCOPE 2.2):
 
 ```python
 engine.authorize_and_consume(grant_id, action_context, idempotency_key)
@@ -211,7 +211,7 @@ Returns `ALLOWED` or `BLOCKED`. Revoke or inspect status via `scope grant revoke
 
 Integration field mappings: [docs/external_integration_contracts.md](docs/external_integration_contracts.md). Optional REST API: install with `pip install -e ".[rest]"` and run `uvicorn adapters.generic_rest.server:app`.
 
-Institutional pilots: start with [docs/institutional_pilot_guide.md](docs/institutional_pilot_guide.md). Workshop fixtures: [examples/institutional_pilot/](examples/institutional_pilot/). v0.8 pilot pack: [examples/pilot/](examples/pilot/).
+Institutional pilots: start with [docs/institutional_pilot_guide.md](docs/institutional_pilot_guide.md) and [docs/runbooks/](docs/runbooks/). Full-stack AS-08 fixture: [examples/institutional_pilot_as/](examples/institutional_pilot_as/). Workshop fixtures: [examples/institutional_pilot/](examples/institutional_pilot/). v0.8 pilot pack: [examples/pilot/](examples/pilot/). Offline gates: `python scripts/run_institutional_offline_gates.py`.
 
 ---
 
@@ -219,7 +219,22 @@ Institutional pilots: start with [docs/institutional_pilot_guide.md](docs/instit
 
 | Document | Description |
 |----------|-------------|
+| [adr/](docs/adr/) | Full ADR tree (0000–0010): process, non-claims, freeze, independence, modes, grants, runtime, outcomes, quality, pilot release |
+| [runbooks/](docs/runbooks/) | Deployment, identity, keys, review ops, incident/revoke |
+| [pilot_sequence.md](docs/pilot_sequence.md) | Shadow → draft-adjacent → bounded execution stages |
+| [definition_of_done.md](docs/definition_of_done.md) | In-repo vs live-infra acceptance checklist |
+| [limitations.md](docs/limitations.md) | Explicit non-claims and residual limits |
+| [threat_model.md](docs/threat_model.md) | Threats addressed; pin `scope-threat-model-v2.2-as08` |
 | [scoped_scientific_authorization.md](docs/scoped_scientific_authorization.md) | Protocol overview and doc index |
+| [migration_action_chain.md](docs/migration_action_chain.md) | AS-01 packet freeze / `action_chain_id` |
+| [migration_reviewer_independence.md](docs/migration_reviewer_independence.md) | AS-02 independence evidence |
+| [migration_review_mode.md](docs/migration_review_mode.md) | AS-03 `review_mode` enforcement |
+| [migration_grant_hardening.md](docs/migration_grant_hardening.md) | AS-04 institutional grant bindings |
+| [migration_runtime_evidence.md](docs/migration_runtime_evidence.md) | AS-05 runtime evidence / OVK boundary |
+| [migration_outcome_feedback.md](docs/migration_outcome_feedback.md) | AS-06 append-only outcomes |
+| [migration_quality_metrics.md](docs/migration_quality_metrics.md) | AS-07 quality metrics v3.0 |
+| [migration_2.2.md](docs/migration_2.2.md) | 2.1 → 2.2 closed-loop upgrade |
+| [SCOPE-AS-00..08 baselines](docs/baselines/) | Per-work-order evidence packs |
 | [akta_review_contract.md](docs/akta_review_contract.md) | Frozen `scope akta review` output contract |
 | [akta_integration.md](docs/akta_integration.md) | AKTA adapter and trigger mapping |
 | [akta_scope_demo.md](docs/akta_scope_demo.md) | Full AKTA → SCOPE → PF → PCS walkthrough |
@@ -229,19 +244,19 @@ Institutional pilots: start with [docs/institutional_pilot_guide.md](docs/instit
 | [institutional_pilot_guide.md](docs/institutional_pilot_guide.md) | Pilot workshop and lab checklist |
 | [institutional_guide.md](docs/institutional_guide.md) | Institutional deployment overview |
 | [trusted_boundary.md](docs/trusted_boundary.md) | Trust assumptions and production mode |
-| [limitations.md](docs/limitations.md) | In-repo vs external boundaries |
 | [identity_assurance.md](docs/identity_assurance.md) | Reviewer identity provenance |
 | [signing_assurance.md](docs/signing_assurance.md) | Decision and grant signing provenance |
 | [rbac_scope_authority.md](docs/rbac_scope_authority.md) | Org RBAC and scope policy checks |
 | [key_management.md](docs/key_management.md) | Key registry and signing providers |
 | [quality_metrics.md](docs/quality_metrics.md) | Ledger-backed review quality metrics |
-| [threat_model.md](docs/threat_model.md) | Threats addressed and residual risk |
 | [external_integration_contracts.md](docs/external_integration_contracts.md) | Cross-repo field mappings |
 | [pf_core_bridge.md](docs/pf_core_bridge.md) | PF-Core obligation export |
 | [pcs_export.md](docs/pcs_export.md) | PCS bundle export |
 | [evidence_vocab_mapping.md](docs/evidence_vocab_mapping.md) | Evidence vocabulary alignment |
 | [field_thesis.md](docs/field_thesis.md) | Design rationale |
+| [scope_2_2_release_notes.md](docs/scope_2_2_release_notes.md) | 2.2 + AS hardening release notes |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
+| [SECURITY.md](SECURITY.md) / [GOVERNANCE.md](GOVERNANCE.md) / [CONTRIBUTING.md](CONTRIBUTING.md) | Disclosure, release policy, contributor gates |
 
 ---
 
@@ -254,10 +269,13 @@ Contributions are welcome — bug reports, docs improvements, adapters, and test
 3. **Run the same checks as CI** before submitting:
 
 ```bash
-# Linux / macOS — local gates
+# Institutional offline gates (AS-01..AS-08 + reconstruction; no Postgres)
+python scripts/run_institutional_offline_gates.py
+
+# Linux / macOS — full local CI
 bash scripts/ci.sh
 
-# Institutional profile (requires live Postgres DSN)
+# Optional institutional profile (requires live Postgres DSN)
 export SCOPE_LEDGER_DATABASE_URL=postgresql://scope:scope@127.0.0.1:5432/scope
 bash scripts/ci.sh --institutional
 
@@ -266,7 +284,7 @@ bash scripts/ci.sh --institutional
 .\scripts\ci.ps1 -Institutional
 ```
 
-CI runs on Python 3.10–3.12 (`test` job) plus an `institutional` job with a Postgres 16 service. Local gates: `ruff`, `mypy`, `pytest` (excluding `live_contract` / `live_postgres`), and evaluation scenarios with `--extended`. Env template: [docs/env.institutional.example](docs/env.institutional.example). Sibling clones: `scripts/clone_sibling_contracts.sh`. See [docs/institutional_guide.md](docs/institutional_guide.md) and [docs/production_deployment.md](docs/production_deployment.md).
+CI runs on Python 3.10–3.12 (`test` job) plus an optional `institutional` job with a Postgres 16 service. Prefer offline gates for AS hardening validation. Local CI: `ruff`, `mypy`, `pytest` (excluding `live_contract` / `live_postgres`), and evaluation scenarios with `--extended`. Env template: [docs/env.institutional.example](docs/env.institutional.example). Sibling clones: `scripts/clone_sibling_contracts.sh`. See [docs/runbooks/](docs/runbooks/), [docs/institutional_guide.md](docs/institutional_guide.md), and [docs/production_deployment.md](docs/production_deployment.md).
 
 Individual commands:
 
@@ -277,6 +295,7 @@ ruff check scope tests evals adapters
 mypy scope
 pytest
 python evals/run_review_cases.py --extended
+python scripts/run_institutional_offline_gates.py
 ```
 
 ### Repository layout
@@ -286,11 +305,12 @@ python evals/run_review_cases.py --extended
 | `scope/` | Core protocol engine and CLI |
 | `schemas/` | JSON schemas for artifacts |
 | `policy/` | YAML policy bundles and domain overlays |
-| `adapters/` | AKTA, VSA, PF-Core, PCS, and REST integrations |
-| `examples/` | Scenario fixtures for docs and evals |
+| `adapters/` | AKTA, VSA, PF-Core, PCS, OVK fake hooks, workflow, REST |
+| `examples/` | Scenario fixtures; AS-08 pack under `examples/institutional_pilot_as/` |
 | `evals/` | 8 core + 14 extended evaluation scenarios |
-| `tests/` | Pytest suite |
-| `docs/` | Protocol and integration documentation |
+| `tests/` | Pytest suite (including `tests/test_as0*.py`) |
+| `docs/` | Protocol docs, ADRs, runbooks, baselines, migrations |
+| `scripts/` | CI, offline gates, reconstruction, fixture builders |
 
 ### Python API
 
