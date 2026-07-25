@@ -1,7 +1,8 @@
 {
-  "scope_version": "2.0.0",
-  "release_profile": "reference",
-  "generated": "2026-07-22",
+  "scope_version": "2.2.0",
+  "release_profile": "institutional_pilot_as08",
+  "generated": "2026-07-24",
+  "threat_model_version": "scope-threat-model-v2.2-as08",
   "python": ">=3.10",
   "dependencies": {
     "jsonschema": ">=4.21",
@@ -34,8 +35,18 @@
   "integration_contracts": {
     "akta_review": "scope-akta-review-v1.0"
   },
+  "institutional_pilot_as08": {
+    "fixture": "examples/institutional_pilot_as/",
+    "runbooks": "docs/runbooks/",
+    "offline_gates": "scripts/run_institutional_offline_gates.py",
+    "reconstruction": "scripts/reconstruct_pilot_chain.py --pilot-dir examples/institutional_pilot_as --institutional-stack",
+    "acceptance_mapping": "examples/institutional_pilot_as/acceptance_mapping.json",
+    "checksums": "examples/institutional_pilot_as/expected_verification.json",
+    "adr": "docs/adr/0010-institutional-pilot-release-boundaries.md"
+  },
   "notes": [
-    "Reference release: do not claim WORM/remote/RLS/SAL4/institutional readiness without green acceptance tests and live infra.",
-    "Institutional profile must set SCOPE_REQUIRE_LIVE_CONTRACTS and provide sibling repo paths."
+    "Institutional pilot AS-08: offline reconstruction + runbooks close in-repo acceptance; do not claim WORM/remote/IdP readiness without live infra.",
+    "Prefer scripts/run_institutional_offline_gates.py when Postgres/sibling repos are unavailable.",
+    "Institutional profile may set SCOPE_REQUIRE_LIVE_CONTRACTS and provide sibling repo paths."
   ]
 }

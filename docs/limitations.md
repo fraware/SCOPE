@@ -1,8 +1,10 @@
 # Limitations
 
-## SCOPE 2.0 status
+## SCOPE 2.2 / institutional pilot status
 
-See `docs/definition_of_done.md`, `docs/migration_2.0.md`, and `docs/release_manifest.json`.
+See [definition_of_done.md](definition_of_done.md), [migration_2.2.md](migration_2.2.md),
+[adr/0010-institutional-pilot-release-boundaries.md](adr/0010-institutional-pilot-release-boundaries.md),
+and [release_manifest.json](release_manifest.json).
 
 **Not production-complete / not safe to market as done without live infra:**
 
@@ -10,18 +12,25 @@ See `docs/definition_of_done.md`, `docs/migration_2.0.md`, and `docs/release_man
 - Live verified remote ledger service with institutional keys
 - Live PostgreSQL RLS certification under multi-connection attack scenarios
 - Vendor-certified KMS/HSM SAL4 deployments (attestation registry + local verify are reference-grade)
+- Live institutional IdP / directory certification (in-repo OIDC/SAML adapters are reference-grade)
 - Mandatory live AKTA/PF/PCS gates unless `SCOPE_REQUIRE_LIVE_CONTRACTS` is set with sibling repos
 - Independent third-party certification of pilot reconstruction
+- Scientific correctness, reviewer honesty/competence, or regulatory approval (never in-repo claims)
 
 **Shipped as reference-grade with in-repo acceptance tests:**
 
+- Packet freeze / `action_chain_id` (AS-01), independence evidence (AS-02), `review_mode` gates (AS-03)
+- Institutional grant hardening (AS-04), runtime evidence export (AS-05), append-only outcomes (AS-06)
+- Quality metrics v3.0 with denominators/missingness and calibration proxies only (AS-07)
+- Offline institutional gates + full-stack fixture reconstruction (AS-08)
 - `S3ObjectLockWormSink` with Object Lock mode, retention, legal hold, fail-closed confirmation
 - `VerifiedRemoteSink` with Ed25519 ack signatures, Merkle inclusion, replay rejection
 - Authoritative remote fail-closed via `SCOPE_LEDGER_AUTHORITATIVE_REMOTE`
 - Postgres ledger RLS policies (`FORCE ROW LEVEL SECURITY` + `app.current_tenant`)
 - SQLite mandatory tenant binding (cross-tenant read/write denied)
 - KMS attestation registry (`scope/kms_attestation.py`) for SAL4 claims
-- Pilot reconstruction (`scripts/reconstruct_pilot_chain.py`)
+- Pilot reconstruction (`scripts/reconstruct_pilot_chain.py --institutional-stack`)
+- Offline gates: `scripts/run_institutional_offline_gates.py`
 - Institutional CI profile gate in `scripts/ci.sh` / `.github/workflows/ci.yml`
 
 ## WORM vs local append
@@ -64,7 +73,7 @@ operator-configured.
 
 ## Implemented in v0.7
 
-- Identity assurance levels (IAL0ΓÇôIAL4) with provenance on decisions and grants
+- Identity assurance levels (IAL0-IAL4) with provenance on decisions and grants
 - Two-stage institutional RBAC then SCOPE scope policy authority checks
 - Ledger delivery modes: best_effort, at_least_once (spool), fail_closed for high-risk events
 - Review queue workflow state machine with explicit forbidden transitions
@@ -134,6 +143,8 @@ operator-configured.
 ## Non-goals
 
 SCOPE does not replace AKTA, PF-Core, VSA, PCS, IRB, biosafety, EHS, or legal compliance. It does not certify scientific safety, reviewer competence, or institutional approval.
+
+Normative claim boundaries (mission, five pilot modes, immutability of signed decisions, relationship to AKTA/PF/PCS): [ADR-0001](adr/0001-institutional-review-boundaries.md).
 
 ## Roadmap
 

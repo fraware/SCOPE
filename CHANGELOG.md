@@ -1,5 +1,76 @@
 # Changelog
 
+## Unreleased (public-release polish)
+
+- Repo cleanup: remove local scratch ledgers; gitignore root `_*.jsonl` / `_tmp*` dumps
+- Docs navigation and version consistency for SCOPE **2.2.0** + contracts pin
+- GOVERNANCE / CONTRIBUTING / SECURITY aligned to AS-08 offline gates and ADR tree
+- Explicit non-claims reinforced across README, DoD, limitations, threat model, release notes
+
+## Unreleased (SCOPE-AS-08)
+
+- **Institutional pilot release:** runbooks under `docs/runbooks/` (deployment, identity, key management, review operations, incident/revoke)
+- Full-stack reconstruction fixture `examples/institutional_pilot_as/` (packet freeze → independence → mode 5 grant → consume → PF/PCS → outcome link)
+- Offline gates: `scripts/run_institutional_offline_gates.py` (AS-01..AS-08 adversarial suite + reconstruction; no live Postgres required)
+- `scripts/reconstruct_pilot_chain.py --institutional-stack` + fixture builder `scripts/build_institutional_pilot_as_fixture.py`
+- ADR-0010 pilot release boundaries; DoD checklist items closed in-repo; live IdP/WORM/remote ledger remain external
+- SECURITY.md private disclosure route + `threat_model_version` pin `scope-threat-model-v2.2-as08`
+- Release manifest profile note + fixture checksums via `expected_verification.json`
+- Contracts AS coherence gate (`scripts/check_contracts_as_coherence.py`) fails closed on stale site-packages wheels lacking AS validators
+- Clean-venv release probe exercises mode-5 + independence + institutional grant bindings
+- Acceptance mapping / DoD include AS-02 reviewer independence evidence
+
+## Unreleased (SCOPE-AS-07)
+
+- **Quality metrics v3.0:** structured rates with `numerator` / `denominator` / `missing_count` / `coverage`; privacy-safe aggregates; calibration proxies without scientific truth claims (ADR-0009)
+
+## Unreleased (SCOPE-AS-06)
+
+- **Outcome feedback:** append-only `outcome_link` and `reviewer_reflection` ledger artifacts (`schemas/scope_outcome_link.schema.json`, `schemas/scope_reviewer_reflection.schema.json`)
+- Engine APIs `append_outcome_link` / `append_reviewer_reflection` bind `action_chain_id` + decision/grant hashes; never mutate decision/grant bytes (ADR-0008)
+- Quality hooks: stable event iterators + count fields `outcome_link_count` / `reviewer_reflection_count` for AS-07 (no calibration rates yet)
+- Shared contracts `HASH_FIELDS` gains `outcome_hash` / `reflection_hash`
+
+## Unreleased (SCOPE-AS-05)
+
+- **Runtime evidence export:** ledger subtypes `runtime_preflight`, `runtime_consume`, `runtime_blocked`, `revocation_status_observed` with stable payloads (`schemas/runtime_evidence_event.schema.json`)
+- Always emit `action_chain_id`, `grant_id`/`grant_hash`, and PF/PCS refs when exports exist; fail closed when exports are claimed without refs
+- PF/PCS adapters round-trip chain refs; reconstruction via `scripts/reconstruct_pilot_chain.py --runtime-only`
+- OVK out-of-repo for this release: `adapters/ovk/` local fake conformance hooks only (ADR-0007); PF-Core remains the in-repo predicate layer
+- Optional `policy/runtime_evidence_policy.yaml` gate: require prior allowed preflight before consume
+
+## Unreleased (SCOPE-AS-04)
+
+- **Institutional grant hardening:** grants bind `source.action_chain_id` + frozen-packet `artifact_digests`; institutional profile requires non-empty `tenant_id` / `project_id` / `institution_id`, `absolute_expiration`, and provenance `revocation_policy_id` / `ledger_revoke_path`
+- Optional non-monetary `constraints.usage_budget` (`max_uses`, optional `max_effects`); reject monetary budget fields
+- Fail-closed scope-expansion check at finalize vs approved envelope; adversarial consume suite in `tests/test_as04_grant_hardening.py`
+- Shared contracts wheel additive validators/schemas — SCOPE and AKTA must pin the same wheel (see `docs/migration_grant_hardening.md`)
+
+## Unreleased (SCOPE-AS-03)
+
+- **Pilot `review_mode` enforcement:** first-class enum on packet/session/queue/decision (ADR-0005)
+- Modes 1–3 cannot authorize; mode 4 limited by `policy/review_mode_grant_policy.yaml`; mode 5 full institutional path
+- Production unset defaults to `read_only_operational` (fail closed; no silent grant enablement)
+- Migration: [docs/migration_review_mode.md](docs/migration_review_mode.md); sequence: [docs/pilot_sequence.md](docs/pilot_sequence.md)
+
+## Unreleased (SCOPE-AS-02)
+
+- **Reviewer independence evidence:** versioned `reviewer.independence` block required on production / execution-adjacent paths (ADR-0004)
+- Records conflict declaration, relationships, blinding; does **not** prove honesty or competence
+- Adversarial suite: `tests/test_as02_reviewer_independence.py`; migration: [docs/migration_reviewer_independence.md](docs/migration_reviewer_independence.md)
+
+## Unreleased (SCOPE-AS-01)
+
+- **Packet freeze / action chain:** `packet_freeze_profile`, `content_revision`, `artifact_digests`, shared `action_chain_id` (ADR-0003)
+- Writers finalize deep-frozen packets; grants reject non-frozen packets; revise-without-mutate
+- Migration: [docs/migration_action_chain.md](docs/migration_action_chain.md)
+
+## Unreleased (SCOPE-AS-00)
+
+- **Baseline freeze:** ADR process + institutional review boundaries (ADR-0000 / ADR-0001)
+- Frozen contracts inventory (ADR-0002); baseline evidence under `docs/baselines/SCOPE-AS-00/`
+- No production behavior change in AS-00 itself
+
 ## v2.2.0 (2026-07-23)
 
 Closed-loop scientific authorization release:
