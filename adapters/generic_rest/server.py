@@ -260,6 +260,7 @@ class PacketCreateRequest(BaseModel):
     akta_record: dict[str, Any]
     akta_trigger: dict[str, Any]
     vsa_report: dict[str, Any] | None = None
+    review_mode: str | None = None
 
 
 class PacketRenderRequest(BaseModel):
@@ -443,7 +444,12 @@ def health() -> dict[str, str]:
 
 @app.post("/v0/packets", dependencies=[Depends(_perm("packets:create"))])
 def create_packet(req: PacketCreateRequest) -> dict[str, Any]:
-    return get_engine().create_packet(req.akta_record, req.akta_trigger, vsa_report=req.vsa_report)
+    return get_engine().create_packet(
+        req.akta_record,
+        req.akta_trigger,
+        vsa_report=req.vsa_report,
+        review_mode=req.review_mode,
+    )
 
 
 @app.post("/v0/packets/validate", dependencies=[Depends(_perm("packets:create"))])

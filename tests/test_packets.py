@@ -12,7 +12,7 @@ def test_create_packet_from_akta():
     engine = ScopeEngine.from_policy_dir(ROOT / "policy")
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     assert packet["packet_id"].startswith("SCOPE-PKT-")
-    assert packet["review_request"]["required_review_roles"] == ["protocol_owner"]
+    assert list(packet["review_request"]["required_review_roles"]) == ["protocol_owner"]
     assert packet["review_request"]["akta_admissibility"] == "review_required"
     assert packet["packet_hash"].startswith("sha256:")
 
