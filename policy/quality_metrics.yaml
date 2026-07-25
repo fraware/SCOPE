@@ -130,3 +130,32 @@ metrics:
     category: outcome
     description: Ledger events with failed or spooled remote delivery state.
     v0_7_status: implemented
+  agreement_rate:
+    category: agreement
+    description: Multi-vote session concordance on decision_type (SCOPE-AS-07).
+    as07_status: implemented
+  unused_grant_rate:
+    category: scope_quality
+    description: Grants issued never consumed before expiry or revoke.
+    as07_status: implemented
+  revocation_rate:
+    category: scope_quality
+    description: Grant revocations per issued grant.
+    as07_status: implemented
+  proxy_inappropriate_approval_rate:
+    category: calibration_proxy
+    description: Calibration proxy only — not ground truth (ADR-0009).
+    as07_status: implemented
+  proxy_unnecessary_denial_rate:
+    category: calibration_proxy
+    description: Calibration proxy only — not ground truth (ADR-0009).
+    as07_status: implemented
+  outcome_calibration:
+    category: calibration_proxy
+    description: Per outcome_class rates among outcome_link events plus missingness.
+    as07_status: implemented
+  outcome_link_coverage:
+    category: calibration_proxy
+    description: Share of approval decisions with an append-only outcome_link.
+    as07_status: implemented
+
