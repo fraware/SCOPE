@@ -24,3 +24,10 @@ out/
 
 # Hypothesis property-test cache (do not commit)
 .hypothesis/
+
+# Local scratch ledgers / agent dumps at repo root (do not commit)
+/_*.jsonl
+/_tmp*
+/_check_*.py
+*.bak
+*~
