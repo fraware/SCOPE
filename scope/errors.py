@@ -11,6 +11,10 @@ class SchemaValidationError(ScopeError):
     """Artifact failed JSON schema validation."""
 
 
+class PacketValidationError(ScopeError):
+    """Packet freeze, revision, or chain-binding validation failed."""
+
+
 class PolicyError(ScopeError):
     """Policy configuration or lookup error."""
 
@@ -37,3 +41,7 @@ class ExpirationError(ScopeError):
 
 class LedgerError(ScopeError):
     """Ledger operation failed."""
+
+
+class OutcomeFeedbackError(ScopeError):
+    """Outcome link or reviewer reflection binding/validation failed."""

@@ -105,6 +105,10 @@
       "properties": {
         "tenant_id": { "type": "string" },
         "project_id": { "type": "string" },
+        "institution_id": {
+          "type": "string",
+          "description": "Institution binding; required non-empty on institutional grant profile (SCOPE-AS-04)"
+        },
         "domain_overlay": { "type": "string" },
         "deployment_id": { "type": "string" }
       },

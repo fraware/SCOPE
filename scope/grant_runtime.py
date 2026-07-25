@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Mapping
 
 from scientific_authorization_contracts.runtime_request import (
     request_contained_by_envelope,
@@ -39,6 +39,8 @@ class RuntimeActionContext:
     control_evidence: dict[str, Any] = field(default_factory=dict)
     # Legacy alias retained for one-release compatibility with older callers.
     tool_registry_version: str | None = None
+    # Optional action-type binding checked against grant approved_actions (AS-04).
+    scientific_action_type: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RuntimeActionContext:
@@ -46,6 +48,7 @@ class RuntimeActionContext:
         for key in (
             "tenant_id",
             "project_id",
+            "institution_id",
             "domain_overlay",
             "deployment_id",
             "facility_id",
@@ -81,10 +84,15 @@ class RuntimeActionContext:
             safety_incident_state=data.get("safety_incident_state"),
             control_evidence=control_evidence,
             tool_registry_version=tool_registry_version,
+            scientific_action_type=(
+                str(data["scientific_action_type"])
+                if data.get("scientific_action_type") is not None
+                else None
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "requested_tool": self.requested_tool,
             "family": self.family,
             "operation": self.operation,
@@ -104,6 +112,9 @@ class RuntimeActionContext:
             "tool_registry_version": self.tool_registry_version
             or self.tool_registry_hash,
         }
+        if self.scientific_action_type is not None:
+            out["scientific_action_type"] = self.scientific_action_type
+        return out
 
     def expiration_context(self, extra: dict[str, Any] | None = None) -> dict[str, Any]:
         """Flatten runtime fields for absolute/event expiration checks."""
@@ -250,6 +261,30 @@ def enforce_envelope_against_runtime(
     # Flatten environment so typed constraint evaluators can see bound keys.
     for key, value in context.environment.items():
         request.setdefault(key, value)
+    approved_actions = auth.get("approved_actions") or []
+    runtime_action = request.get("scientific_action_type") or (
+        expiration_context or {}
+    ).get("scientific_action_type")
+    if (
+        approved_actions
+        and runtime_action is not None
+        and str(runtime_action) not in {str(a) for a in approved_actions}
+    ):
+        return (
+            False,
+            f"Runtime action '{runtime_action}' not in grant approved_actions",
+            "action_mismatch",
+        )
+
+    budget = grant_constraints.get("usage_budget")
+    if isinstance(budget, Mapping) and budget.get("max_effects") is not None:
+        if int(context.item_count) > int(budget["max_effects"]):
+            return (
+                False,
+                "item_count exceeds usage_budget.max_effects",
+                "cardinality_exceeded",
+            )
+
     ok, reason = request_contained_by_envelope(
         envelope,
         request,
@@ -269,6 +304,7 @@ def enforce_envelope_against_runtime(
             "family_not_covered": "Runtime family not covered by grant",
             "tool_blocked": f"Tool '{tool}' is blocked by grant",
             "tool_not_allowed": f"Tool '{tool}' not in allowed tools",
+            "action_mismatch": "Runtime action not covered by grant approved_actions",
         }.get(code, reason)
         if code and code.startswith("constraint_not_satisfied:"):
             message = f"Constraint '{code.split(':', 1)[1]}' not satisfied"

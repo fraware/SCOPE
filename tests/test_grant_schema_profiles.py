@@ -18,8 +18,9 @@ from scope import ScopeEngine
 from scope.errors import GrantValidationError
 from scope.grant_finalizer import thaw_grant
 from scope.grant_profiles import resolve_grant_profile, validate_grant_against_profile
-from scope.scopes import envelope_for_scope
 from scope.signing import Ed25519Signer
+from tests.grant_hardening_helpers import institutional_envelope_dict
+from tests.independence_helpers import independence_reviewer
 
 ROOT = Path(__file__).resolve().parent.parent
 EX = ROOT / "examples" / "protocol_change_review"
@@ -99,13 +100,13 @@ def test_signed_grant_validates_institutional_profile(tmp_path) -> None:
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         {
             "type": "approve_narrower_scope",
             "approved_scope": "protocol_draft",
-            "approved_authorization_envelope": envelope_for_scope(
-                "protocol_draft", engine.policy
-            ).to_dict(),
+            "approved_authorization_envelope": institutional_envelope_dict(
+                engine.policy, "protocol_draft"
+            ),
             "rationale": "ok",
         },
     )

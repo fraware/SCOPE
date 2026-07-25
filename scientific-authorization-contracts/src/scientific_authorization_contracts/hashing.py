@@ -17,6 +17,8 @@ HASH_FIELDS = frozenset(
         "resolution_hash",
         "status_hash",
         "delegation_hash",
+        "outcome_hash",
+        "reflection_hash",
     }
 )
 
@@ -47,8 +49,27 @@ RUNTIME_MARKER_FIELDS = frozenset(
 NON_HASHED_FIELDS = HASH_FIELDS | SIGNATURE_FIELDS | RUNTIME_MARKER_FIELDS
 
 
+def _json_ready(value: Any) -> Any:
+    """Normalize mappings/tuples so deep-frozen artifacts hash identically to thawed."""
+    if isinstance(value, tuple):
+        return [_json_ready(v) for v in value]
+    if isinstance(value, list):
+        return [_json_ready(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _json_ready(v) for k, v in value.items()}
+    # MappingProxyType and freeze dict subclasses expose items() like dict.
+    if hasattr(value, "items") and not isinstance(value, (str, bytes)):
+        try:
+            return {str(k): _json_ready(v) for k, v in value.items()}
+        except TypeError:
+            return value
+    return value
+
+
 def canonical_json(data: Any) -> str:
-    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return json.dumps(
+        _json_ready(data), sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    )
 
 
 def strip_hash_fields(data: dict[str, Any]) -> dict[str, Any]:

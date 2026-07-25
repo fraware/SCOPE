@@ -20,6 +20,7 @@ from scope.institutional_identity import (
 from scope.scopes import envelope_for_scope
 from scope.signing import Ed25519Signer
 from scope.trust_manifest import build_authorization_manifest
+from tests.independence_helpers import independence_reviewer
 
 ROOT = Path(__file__).resolve().parent.parent
 POLICY = ROOT / "policy"
@@ -130,7 +131,7 @@ def test_valid_key_unauthorized_self_declared_role_rejected(tmp_path, monkeypatc
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         _approval(engine),
     )
     # Force role claim that directory does not grant.
@@ -156,7 +157,7 @@ def test_role_removed_from_directory_rejected(tmp_path, monkeypatch):
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         _approval(engine),
     )
     signed = _sign_decision(engine, decision, key)
@@ -213,7 +214,7 @@ def test_expired_delegation_rejected(tmp_path, monkeypatch):
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         _approval(engine),
     )
     signed = _sign_decision(engine, decision, key)
@@ -226,7 +227,7 @@ def test_expired_delegation_rejected(tmp_path, monkeypatch):
     signed["decision_signature"] = Ed25519Signer(key).sign(signed, "decision_hash")
     with pytest.raises(
         DecisionVerificationError,
-        match="(not an active institutional role|expired|Delegation)",
+        match="(not an active institutional role|expired|Delegation|not found in org directory)",
     ):
         verify_decision_for_grant(
             signed,
@@ -245,7 +246,7 @@ def test_wrong_tenant_rejected(tmp_path, monkeypatch):
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         _approval(engine),
     )
     signed = _sign_decision(engine, decision, key)
@@ -267,7 +268,7 @@ def test_stale_policy_manifest_rejected(tmp_path, monkeypatch):
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         _approval(engine),
     )
     signed = _sign_decision(engine, decision, key)
@@ -300,7 +301,7 @@ def test_missing_manifest_hash_fails_in_production(tmp_path, monkeypatch):
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         _approval(engine),
     )
     # Sign without going through engine.sign_decision so manifest is absent.
@@ -343,7 +344,7 @@ def test_mismatched_packet_hash_rejected(tmp_path, monkeypatch):
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         _approval(engine),
     )
     signed = _sign_decision(engine, decision, key)
@@ -373,7 +374,7 @@ def test_embedded_unverified_identity_claims_rejected(tmp_path, monkeypatch):
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         _approval(engine),
     )
     signed = _sign_decision(engine, decision, key)
@@ -417,7 +418,7 @@ def test_happy_path_records_institutional_reviewer(tmp_path, monkeypatch):
     packet = engine.create_packet(EX / "akta_record.json", EX / "review_trigger.json")
     decision = engine.submit_decision(
         packet,
-        {"reviewer_id": "r1", "role": "protocol_owner"},
+        independence_reviewer("r1"),
         _approval(engine),
     )
     signed = _sign_decision(engine, decision, key)

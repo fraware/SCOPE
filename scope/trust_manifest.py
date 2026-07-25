@@ -75,6 +75,7 @@ MANIFEST_COMPONENTS = (
     "reviewer_key_registry",
     "policy_signing_key_registry",
     "organization_rbac",
+    "revocation_policy",
     "identity_claim_mappings",
     "minimum_ial_policy",
     "minimum_sal_policy",
@@ -142,6 +143,7 @@ def build_authorization_manifest(policy_dir: str | Path) -> dict[str, Any]:
             root / "policy_signing_key_registry.yaml"
         ),
         "organization_rbac": _load_yaml(root / "org_rbac.yaml"),
+        "revocation_policy": _load_yaml(root / "revocation_policy.yaml"),
         "identity_claim_mappings": _load_yaml(root / "identity_mapping.yaml"),
         "minimum_ial_policy": _load_yaml(root / "minimum_identity_assurance.yaml"),
         "minimum_sal_policy": _load_yaml(root / "minimum_signing_assurance.yaml"),
@@ -174,6 +176,7 @@ def build_authorization_manifest(policy_dir: str | Path) -> dict[str, Any]:
             "blocked_tool_parameters",
             "domain_overlays",
             "organization_rbac",
+            "revocation_policy",
             "identity_claim_mappings",
             "minimum_ial_policy",
             "minimum_sal_policy",

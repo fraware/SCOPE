@@ -87,6 +87,7 @@ VERIFICATION_STEPS = (
     "identity_assurance",
     "signing_assurance",
     "authority_policy",
+    "reviewer_independence",
     "source_packet_hash",
     "decision_packet_linkage",
     "policy_manifest",
@@ -681,23 +682,62 @@ def verify_decision_for_grant(
     completed.append("authority_policy")
 
     # 11. Source packet-hash validation
-    packet_hash = packet.get("packet_hash")
+    from scope.packet_finalizer import (
+        is_frozen_packet,
+        is_legacy_packet,
+        require_action_chain_id,
+        thaw_packet,
+        verify_packet_integrity,
+    )
+
+    packet_body = thaw_packet(packet)
+    packet_hash = packet_body.get("packet_hash")
     if not packet_hash:
         raise DecisionVerificationError("source_packet_hash", "Packet missing packet_hash")
-    if not verify_hash(packet, "packet_hash"):
-        raise DecisionVerificationError(
-            "source_packet_hash",
-            "packet_hash does not match canonical recomputation",
-        )
+    if is_legacy_packet(packet_body):
+        if not verify_hash(packet_body, "packet_hash"):
+            raise DecisionVerificationError(
+                "source_packet_hash",
+                "packet_hash does not match canonical recomputation",
+            )
+    else:
+        try:
+            verify_packet_integrity(packet_body)
+        except Exception as exc:
+            raise DecisionVerificationError("source_packet_hash", str(exc)) from exc
+        if not is_frozen_packet(packet_body):
+            raise DecisionVerificationError(
+                "source_packet_hash",
+                "Freeze-profile packet failed frozen integrity checks",
+            )
+    if is_production_mode():
+        try:
+            require_action_chain_id(packet_body, context="production verification")
+        except Exception as exc:
+            raise DecisionVerificationError("action_chain_id", str(exc)) from exc
     completed.append("source_packet_hash")
+
+    # 11b. Reviewer independence (production / execution-adjacent fail closed)
+    from scope.errors import DecisionValidationError, RoleValidationError
+    from scope.reviewer_independence import enforce_independence_for_verification
+
+    try:
+        enforce_independence_for_verification(
+            decision,
+            packet_body,
+            verified_ial=str(ial),
+        )
+    except (DecisionValidationError, RoleValidationError) as exc:
+        raise DecisionVerificationError("reviewer_independence", str(exc)) from exc
+    completed.append("reviewer_independence")
 
     # 12. Decision-to-packet linkage
     source = decision.get("source") or {}
     linked_packet_id = source.get("packet_id") or decision.get("packet_id")
-    if linked_packet_id != packet.get("packet_id"):
+    if linked_packet_id != packet_body.get("packet_id"):
         raise DecisionVerificationError(
             "decision_packet_linkage",
-            f"Decision packet_id {linked_packet_id} != {packet.get('packet_id')}",
+            f"Decision packet_id {linked_packet_id} != {packet_body.get('packet_id')}",
         )
     linked_hash = source.get("packet_hash")
     if linked_hash and linked_hash != packet_hash:
@@ -705,10 +745,17 @@ def verify_decision_for_grant(
             "decision_packet_linkage",
             "Decision source.packet_hash does not match packet",
         )
+    decision_chain = decision.get("action_chain_id") or source.get("action_chain_id")
+    packet_chain = packet_body.get("action_chain_id")
+    if decision_chain and packet_chain and decision_chain != packet_chain:
+        raise DecisionVerificationError(
+            "decision_packet_linkage",
+            "Decision action_chain_id does not match packet",
+        )
     _ = compute_hash(
         {
             "decision_id": decision.get("decision_id"),
-            "packet_id": packet.get("packet_id"),
+            "packet_id": packet_body.get("packet_id"),
             "packet_hash": packet_hash,
             "decision_hash": decision.get("decision_hash"),
         }

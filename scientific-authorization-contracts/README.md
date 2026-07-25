@@ -3,7 +3,7 @@
 Shared, versioned authorization-envelope schemas, vocabularies, and algebra for
 SCOPE and AKTA.
 
-Package: `scientific-authorization-contracts==2.1.0`
+Package: `scientific-authorization-contracts==2.2.0`
 
 This distribution is the authoritative source for capability families, operations,
 responsibility levels, expiration events, JSON Schemas, and envelope algebra.
@@ -21,10 +21,10 @@ Or build wheels and install with find-links:
 ```bash
 python -m build scientific-authorization-contracts
 python -m build .
-pip install --find-links dist "scientific-authorization-contracts==2.1.0" "scope-protocol==2.1.0"
+pip install --find-links dist "scientific-authorization-contracts==2.2.0" "scope-protocol==2.2.0"
 ```
 
-Declared SCOPE dependency pin: `scientific-authorization-contracts==2.1.0`.
+Declared SCOPE dependency pin: `scientific-authorization-contracts==2.2.0`.
 AKTA must pin the same release version and wheel hash.
 
 ## Layout

@@ -78,6 +78,11 @@ def validate_grant_against_profile(
             f"Grant failed {resolved} profile schema validation: {exc.message}"
         ) from exc
 
+    if resolved == "institutional":
+        from scope.grant_hardening import validate_institutional_grant_bindings
+
+        validate_institutional_grant_bindings(grant_body)
+
 
 def _institutional_pre_signature_schema(schema: dict[str, Any]) -> dict[str, Any]:
     softened = dict(schema)

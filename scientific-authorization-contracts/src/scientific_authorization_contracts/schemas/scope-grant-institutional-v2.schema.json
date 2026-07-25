@@ -46,11 +46,27 @@
     },
     "source": {
       "type": "object",
-      "required": ["packet_id", "decision_id", "akta_record_id", "decision_signature_refs"],
+      "required": [
+        "packet_id",
+        "decision_id",
+        "akta_record_id",
+        "decision_signature_refs",
+        "action_chain_id",
+        "artifact_digests"
+      ],
       "properties": {
         "packet_id": { "type": "string", "minLength": 1 },
         "decision_id": { "type": "string", "minLength": 1 },
         "akta_record_id": { "type": "string", "minLength": 1 },
+        "action_chain_id": { "type": "string", "format": "uuid" },
+        "artifact_digests": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$"
+          }
+        },
         "session_id": { "type": "string" },
         "contributing_decision_ids": {
           "type": "array",
@@ -96,7 +112,22 @@
       "additionalProperties": true
     },
     "constraints": { "type": "object" },
-    "expiration": { "type": "object" },
+    "expiration": {
+      "type": "object",
+      "required": ["absolute_expiration"],
+      "properties": {
+        "absolute_expiration": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required ISO-8601 UTC absolute expiration (SCOPE-AS-04)"
+        },
+        "expires_after": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "additionalProperties": true
+    },
     "provenance": {
       "type": "object",
       "required": [
@@ -110,7 +141,9 @@
         "identity_source",
         "role_resolution_source",
         "signing_assurance_level",
-        "authority_checks"
+        "authority_checks",
+        "revocation_policy_id",
+        "ledger_revoke_path"
       ],
       "properties": {
         "scope_policy_version": { "type": "string" },
@@ -129,7 +162,17 @@
         "role_resolution_source": { "type": "string" },
         "authority_checks": { "type": "object" },
         "reviewer_key_registry_version": { "type": "string" },
-        "reviewer_key_registry_hash": { "type": "string", "pattern": "^sha256:" }
+        "reviewer_key_registry_hash": { "type": "string", "pattern": "^sha256:" },
+        "revocation_policy_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Bound revocation policy identifier (SCOPE-AS-04)"
+        },
+        "ledger_revoke_path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Ledger event type / revoke path id (e.g. grant_revoked)"
+        }
       },
       "additionalProperties": true
     },

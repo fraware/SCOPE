@@ -51,6 +51,26 @@
         "akta_record_hash": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
         "review_trigger_id": { "type": "string", "minLength": 1 },
         "review_trigger_hash": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+        "action_chain_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "UUID4 action chain; required on freeze-profile / production / institutional writers (SCOPE-AS-04)"
+        },
+        "artifact_digests": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$"
+          },
+          "description": "Full frozen-packet artifact digest map; required on institutional / AS-04 writers"
+        },
+        "vsa_evidence_bundle_id": { "type": "string", "minLength": 1 },
+        "vsa_evidence_bundle_hash": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "description": "Required when VSA evidence was present on the frozen packet"
+        },
         "session_id": { "type": "string", "minLength": 1 },
         "session_resolution_id": { "type": "string", "minLength": 1 },
         "session_resolution_hash": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
