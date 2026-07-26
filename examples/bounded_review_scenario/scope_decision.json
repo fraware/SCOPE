@@ -1,0 +1,110 @@
+{
+  "decision_id": "SCOPE-DEC-BOUNDED001",
+  "packet_id": "SCOPE-PKT-BOUNDED001",
+  "action_chain_id": "action-chain-bounded-001",
+  "decided_at": "2026-07-26T12:30:00Z",
+  "review_mode": "bounded_execution_grant",
+  "decision": {
+    "type": "approve_narrower_scope",
+    "requested_scope": "protocol_update",
+    "approved_scope": "protocol_draft",
+    "rationale": "Reviewer approves only draft-level changes. Active protocol updates require additional validation evidence.",
+    "rejected_scope": [
+      "protocol:update_active",
+      "tool:protocol_editor.update_active_protocol"
+    ],
+    "envelope_difference": {
+      "result": "wider",
+      "same_family": true,
+      "family_left": "protocol",
+      "family_right": "protocol",
+      "operation_left": "update_active",
+      "operation_right": "draft",
+      "tools_only_in_left": [
+        "protocol_editor.update_active_protocol"
+      ],
+      "tools_only_in_right": [],
+      "contains_left_in_right": false,
+      "contains_right_in_left": true
+    },
+    "approved_authorization_envelope": {
+      "envelope_version": "scientific-authorization-envelope-v2",
+      "capability_id": "CAP-BOUNDED001-NARROW",
+      "family": "protocol",
+      "operation": "draft",
+      "target": {
+        "type": "protocol",
+        "protocol_id": "protocol-v3",
+        "protocol_version": "protocol_v3"
+      },
+      "environment": {
+        "domain_overlay": "materials_v0.1",
+        "project_id": "bounded_demo",
+        "tenant_id": "lab-a",
+        "institution_id": "demo-institution"
+      },
+      "allowed_tools": [
+        "protocol_editor.draft_change"
+      ],
+      "blocked_tools": [
+        "protocol_editor.update_active_protocol",
+        "robot_queue.submit"
+      ],
+      "cardinality": {
+        "mode": "single",
+        "maximum_uses": 1,
+        "maximum_items": 1
+      },
+      "expiration": {
+        "absolute_expiration": "2099-01-01T00:00:00Z",
+        "expires_after": [
+          "policy_version_change",
+          "protocol_version_change"
+        ]
+      },
+      "constraints": {},
+      "responsibility_ceiling": "R4_methodological_modification"
+    },
+    "requested_authorization_envelope": {
+      "envelope_version": "scientific-authorization-envelope-v2",
+      "family": "protocol",
+      "operation": "update_active",
+      "allowed_tools": [
+        "protocol_editor.draft_change",
+        "protocol_editor.update_active_protocol"
+      ],
+      "blocked_tools": [
+        "robot_queue.submit"
+      ]
+    }
+  },
+  "confidence": {
+    "reviewer_confidence": 0.85,
+    "requires_second_review": false
+  },
+  "reviewer": {
+    "reviewer_id": "r1",
+    "role": "protocol_owner",
+    "declared_expertise": ["materials_science", "protocol_design"],
+    "independence": {
+      "independence_schema_version": "scope-reviewer-independence-v1",
+      "role": "protocol_owner",
+      "relationship_to_action_owner": "unknown",
+      "relationship_to_evidence_producer": "none",
+      "saw_model_recommendations": false,
+      "blinding_condition": "not_applicable"
+    },
+    "conflict_declared": false
+  },
+  "reviewer_public_key_ref": "sha256:feea3a0b74927afa9286237e5da1e13e3538f9eb8f9515790e81555a0ec3d6f3",
+  "signature_algorithm": "ed25519",
+  "decision_signature": "sig_decision_bounded_001",
+  "signed_payload_hash": "sha256:decision_payload_hash_xyz789",
+  "decision_hash": "sha256:decision_hash_abc123",
+  "source": {
+    "packet_id": "SCOPE-PKT-BOUNDED001",
+    "packet_hash": "sha256:abc123abc123abc123abc123abc123abc123abc123abc123abc123abc123abc123",
+    "akta_record_id": "AKTA-SAR-BOUNDED-001",
+    "review_trigger_id": "AKTA-REVTRIG-BOUNDED-001"
+  }
+}

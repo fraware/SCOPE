@@ -1,0 +1,49 @@
+{
+  "packet_id": "SCOPE-PKT-BOUNDED001",
+  "packet_type": "akta_review_packet",
+  "review_mode": "bounded_execution_grant",
+  "created_at": "2026-07-26T12:00:00Z",
+  "source": {
+    "akta_record_id": "AKTA-SAR-BOUNDED-001",
+    "review_trigger_id": "AKTA-REVTRIG-BOUNDED-001",
+    "action_chain_id": "action-chain-bounded-001"
+  },
+  "requested_authorization_envelope": {
+    "envelope_version": "scientific-authorization-envelope-v2",
+    "capability_id": "CAP-BOUNDED001",
+    "family": "protocol",
+    "operation": "update_active",
+    "target": {
+      "type": "protocol",
+      "protocol_id": "protocol-v3",
+      "protocol_version": "protocol_v3"
+    },
+    "environment": {
+      "domain_overlay": "materials_v0.1",
+      "project_id": "bounded_demo",
+      "tenant_id": "lab-a",
+      "institution_id": "demo-institution"
+    },
+    "allowed_tools": [
+      "protocol_editor.draft_change",
+      "protocol_editor.update_active_protocol"
+    ],
+    "blocked_tools": [
+      "robot_queue.submit"
+    ],
+    "cardinality": {
+      "mode": "unbounded",
+      "maximum_uses": null,
+      "maximum_items": null
+    },
+    "expiration": {
+      "absolute_expiration": null,
+      "expires_after": []
+    },
+    "constraints": {},
+    "responsibility_ceiling": "R4_methodological_modification"
+  },
+  "requested_scope": "protocol_update",
+  "packet_hash": "sha256:abc123abc123abc123abc123abc123abc123abc123abc123abc123abc123abc123",
+  "packet_signature": "sig_bound_001"
+}
