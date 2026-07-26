@@ -1,0 +1,24 @@
+{
+  "grant_id": "SCOPE-GRANT-BOUNDED001",
+  "grant_version": "2.2.0",
+  "created_at": "2026-07-26T12:35:00Z",
+  "source": {
+    "packet_id": "SCOPE-PKT-BOUNDED001",
+    "decision_id": "SCOPE-DEC-BOUNDED001",
+    "akta_record_id": "AKTA-SAR-BOUNDED-001"
+  },
+  "authorization": {
+    "approved_scope": "protocol_draft",
+    "approved_actions": ["A5_protocol_modification"],
+    "authorization_envelope": {
+      "envelope_version": "scientific-authorization-envelope-v2",
+      "family": "protocol",
+      "operation": "draft",
+      "allowed_tools": ["protocol_editor.draft_change"],
+      "blocked_tools": ["protocol_editor.update_active_protocol", "robot_queue.submit"],
+      "cardinality": {"mode": "single", "maximum_uses": 1, "maximum_items": 1}
+    }
+  },
+  "signature_algorithm": "Ed25519",
+  "grant_signature": "sig_grant_bounded_001"
+}

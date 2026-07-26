@@ -1,0 +1,17 @@
+{
+  "trigger_id": "AKTA-REVTRIG-BOUNDED-001",
+  "akta_record_id": "AKTA-SAR-BOUNDED-001",
+  "requested_action": "update_active_protocol",
+  "requested_tool": "protocol_editor.update_active_protocol",
+  "scientific_action_type": "A5_protocol_modification",
+  "akta_admissibility": "review_required",
+  "requested_scope": "protocol_update",
+  "scientific_context": {
+    "domain": "materials",
+    "protocol_version": "protocol_v3",
+    "evidence_state": "E2_preliminary_signal",
+    "project_id": "bounded_demo"
+  },
+  "review_trigger_hash": "sha256:c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+  "akta_record_hash": "sha256:b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+}
